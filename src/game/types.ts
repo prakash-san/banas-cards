@@ -85,5 +85,7 @@ export interface ClientGameState {
   lastRoundResult: RoundResult | null;
   winnerId: string | null;
   submittedCount: number;
+  /** Who has locked in. Safe to share; what they locked is not. */
+  readyIds: string[];
   totalPlayers: number;
 }

@@ -3,35 +3,40 @@ const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.ho
 const STORAGE_KEY = "banas-session";
 const THEME_KEY = "banas-theme";
 const NAME_KEY = "banas-player-name";
+const BOTS_KEY = "banas-bot-count";
+const SWAPPED_KEY = "banas-has-swapped";
 const IS_TOUCH = "ontouchstart" in window || navigator.maxTouchPoints > 0;
 
 /** @type {WebSocket | null} */
 let ws = null;
 /** @type {string | null} */
 let playerId = null;
+/** @type {string | null} Secret that proves this seat is ours when reconnecting. */
+let playerToken = null;
 /** @type {string | null} */
 let roomCode = null;
 /** @type {object | null} */
 let state = null;
-/** @type {boolean} */
 let isHost = false;
-/** @type {number} */
 let selectedAiCount = 1;
+
 /** @type {string | null} */
 let selectedCardId = null;
-
 /** @type {Record<string, string | null>} */
 let assignments = { power: null, speed: null, intelligence: null };
+let confirmingOrder = false;
 
-/** @type {boolean} */
-let isDragging = false;
-/** @type {boolean} */
-let pendingAssignRender = false;
-/** @type {boolean} */
-let assignBoardReady = false;
-/** @type {boolean} */
+let revealing = false;
+let revealStep = 0;
+let revealedRound = 0;
+/** @type {object | null} Newer server state held back while results are being read. */
+let pendingState = null;
+/** True once this player has tapped to move on, so the next round may appear by itself. */
+let readyToMoveOn = false;
+/** True between tapping Play and the first deal, so solo games skip the waiting room. */
+let soloStarting = false;
+
 let attemptingReconnect = false;
-/** @type {boolean} */
 let intentionalClose = false;
 /** @type {ReturnType<typeof setTimeout> | null} */
 let reconnectTimer = null;
@@ -47,58 +52,30 @@ const MAX_RECONNECT_ATTEMPTS = 12;
 const HEARTBEAT_MS = 12_000;
 const PONG_TIMEOUT_MS = 4_000;
 
-function handsChanged(prev, next) {
-  const a = prev?.myHand;
-  const b = next?.myHand;
-  if (!a || !b) return true;
-  if (a.length !== b.length) return true;
-  return a.some((card, i) => card.id !== b[i]?.id);
+/**
+ * A double tap must not land on whatever just appeared under the finger, so
+ * taps are ignored for a moment after the view changes. Keyboard is unaffected.
+ */
+const TAP_GUARD_MS = 600;
+let tapsBlockedUntil = 0;
+function guardTaps() {
+  tapsBlockedUntil = performance.now() + TAP_GUARD_MS;
 }
-
-function needsAssignDomRefresh(prev, next) {
-  if (!prev || prev.phase !== "assigning") return true;
-  if (prev.round !== next.round) return true;
-  if (handsChanged(prev, next)) return true;
-  if (!prev.myAssignment && next.myAssignment) return true;
-  return false;
-}
-
-function updateAssignStatusOnly() {
-  document.getElementById("round-num").textContent = state.round;
-  const offlineHumans = state.players.filter((p) => !p.isAi && !p.connected);
-  let status = `${state.submittedCount}/${state.totalPlayers} players ready`;
-  if (offlineHumans.length) {
-    const names = offlineHumans.map((p) => p.name).join(", ");
-    status += offlineHumans.length === 1
-      ? ` · ${names} reconnecting…`
-      : ` · waiting on reconnect (${names})`;
-  }
-  document.getElementById("submit-status").textContent = status;
-  renderScoreboard("scoreboard");
-}
-
-function scheduleRenderAssign(force = false) {
-  if (!force && isDragging) {
-    pendingAssignRender = true;
-    return;
-  }
-  pendingAssignRender = false;
-  renderAssign();
-}
+document.getElementById("app").addEventListener("click", (e) => {
+  if (e.detail === 0 || performance.now() >= tapsBlockedUntil) return;
+  e.stopPropagation();
+  e.preventDefault();
+}, true);
 
 function showScreen(name) {
+  if (document.body.dataset.screen !== name) {
+    window.scrollTo(0, 0);
+    guardTaps();
+  }
   document.querySelectorAll(".screen").forEach((el) => el.classList.remove("active"));
-  const map = {
-    lobby: "screen-lobby",
-    waiting: "screen-waiting",
-    assign: "screen-assign",
-    results: "screen-results",
-    finished: "screen-finished",
-  };
-  document.getElementById(map[name])?.classList.add("active");
+  document.getElementById(`screen-${name}`)?.classList.add("active");
   document.body.dataset.screen = name;
-  const exitBtn = document.getElementById("btn-exit");
-  if (exitBtn) exitBtn.hidden = name === "lobby";
+  document.getElementById("btn-exit").hidden = name === "lobby";
 }
 
 function getTheme() {
@@ -124,83 +101,98 @@ function syncThemeToggle() {
   });
 }
 
+let modalOpener = null;
+
 function openModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
+  modalOpener = document.activeElement;
   el.hidden = false;
   document.body.style.overflow = "hidden";
+  for (const part of document.querySelectorAll("header, main, footer")) part.inert = true;
+  el.querySelector(".modal-close")?.focus();
 }
 
 function closeModal(id) {
-  if (id === "name-modal" && !getPlayerName()) return;
   const el = document.getElementById(id);
-  if (!el) return;
+  if (!el || el.hidden) return;
   el.hidden = true;
-  const anyOpen = [...document.querySelectorAll(".modal-backdrop")].some((m) => !m.hidden);
-  if (!anyOpen) document.body.style.overflow = "";
+  if ([...document.querySelectorAll(".modal-backdrop")].some((m) => !m.hidden)) return;
+  document.body.style.overflow = "";
+  for (const part of document.querySelectorAll("header, main, footer")) part.inert = false;
+  modalOpener?.focus?.();
 }
 
 function closeAllModals() {
-  document.querySelectorAll(".modal-backdrop").forEach((m) => {
-    if (m.id === "name-modal" && !getPlayerName()) return;
-    m.hidden = true;
-  });
-  const anyOpen = [...document.querySelectorAll(".modal-backdrop")].some((m) => !m.hidden);
-  if (!anyOpen) document.body.style.overflow = "";
+  document.querySelectorAll(".modal-backdrop").forEach((m) => closeModal(m.id));
 }
 
+/** Everyone starts with a friendly name, so nobody has to type to play. */
+let fallbackName = "";
 function getPlayerName() {
   try {
-    return (localStorage.getItem(NAME_KEY) || "").trim();
+    const saved = (localStorage.getItem(NAME_KEY) || "").trim();
+    if (saved) return saved;
   } catch {
-    return "";
+    // ignore storage failures
   }
+  if (!fallbackName) {
+    const words = ["Bouncy", "Sunny", "Brave", "Jolly", "Zippy", "Cosy", "Lucky", "Clever"];
+    fallbackName = `${words[Math.floor(Math.random() * words.length)]} Bear`;
+    setPlayerName(fallbackName);
+  }
+  return fallbackName;
 }
 
 function setPlayerName(name) {
   const cleaned = String(name || "").trim().slice(0, 20);
   if (!cleaned) return false;
+  fallbackName = cleaned;
   try {
     localStorage.setItem(NAME_KEY, cleaned);
   } catch {
     // ignore storage failures
   }
-  const settingsInput = document.getElementById("settings-name");
-  if (settingsInput) settingsInput.value = cleaned;
-  const welcomeInput = document.getElementById("welcome-name");
-  if (welcomeInput) welcomeInput.value = cleaned;
+  syncName();
   return true;
 }
 
-function syncSettingsNameField() {
-  const settingsInput = document.getElementById("settings-name");
-  if (settingsInput) settingsInput.value = getPlayerName();
-}
-
-function requirePlayerName() {
+function syncName() {
   const name = getPlayerName();
-  if (name) return name;
-  toast("Enter your name first");
-  openModal("name-modal");
-  document.getElementById("welcome-name")?.focus();
-  return null;
+  document.getElementById("settings-name").value = name;
+  document.getElementById("lobby-name").textContent = name;
 }
 
-function promptNameIfNeeded() {
-  if (getPlayerName()) {
-    syncSettingsNameField();
-    return;
-  }
-  openModal("name-modal");
-  requestAnimationFrame(() => document.getElementById("welcome-name")?.focus());
-}
-
+let toastTimer = null;
 function toast(msg, type = "error") {
   const el = document.getElementById("toast");
   el.textContent = msg;
   el.className = `toast ${type}`;
-  el.hidden = false;
-  setTimeout(() => { el.hidden = true; }, 3500);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.textContent = "";
+    el.className = "toast";
+  }, 4000);
+}
+
+function announce(msg) {
+  document.getElementById("announcer").textContent = msg;
+}
+
+function clearLocalGame() {
+  clearSavedSession();
+  playerId = null;
+  playerToken = null;
+  roomCode = null;
+  state = null;
+  isHost = false;
+  selectedCardId = null;
+  confirmingOrder = false;
+  revealing = false;
+  revealedRound = 0;
+  pendingState = null;
+  readyToMoveOn = false;
+  soloStarting = false;
 }
 
 function resetLocalGame() {
@@ -208,41 +200,23 @@ function resetLocalGame() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  stopHeartbeat();
-  intentionalClose = true;
-  clearSavedSession();
-  playerId = null;
-  roomCode = null;
-  state = null;
-  isHost = false;
-  selectedCardId = null;
-  assignments = { power: null, speed: null, intelligence: null };
-  isDragging = false;
-  pendingAssignRender = false;
+  clearLocalGame();
   attemptingReconnect = false;
   reconnectAttempts = 0;
   setConnectionBanner(false);
   showScreen("lobby");
-  queueMicrotask(() => {
-    intentionalClose = false;
-    if (ws?.readyState === WebSocket.OPEN) startHeartbeat();
-  });
 }
 
 function exitToLobby() {
-  if (!playerId && !roomCode) {
-    showScreen("lobby");
-    return;
-  }
-  if (!confirm("Leave this game and return to the lobby?")) return;
-  intentionalClose = true;
-  send({ type: "leave" });
+  const playing = state && state.phase !== "lobby" && !(state.winnerId && !revealing);
+  if (playing && !confirm("Leave this game?")) return;
+  if (ws?.readyState === WebSocket.OPEN) send({ type: "leave" });
   resetLocalGame();
 }
 
 function saveSession() {
-  if (playerId && roomCode) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ playerId, roomCode }));
+  if (playerId && roomCode && playerToken) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ playerId, roomCode, token: playerToken }));
   }
 }
 
@@ -320,30 +294,6 @@ function forceReconnect(_reason = "connection lost") {
   }
 }
 
-function syncSubmitButton() {
-  const submitBtn = document.getElementById("btn-submit");
-  if (!submitBtn || !state) return;
-
-  const alreadySubmitted = !!state.myAssignment;
-  const allAssigned = ["power", "speed", "intelligence"].every((s) => assignments[s]);
-
-  if (alreadySubmitted) {
-    submitBtn.disabled = true;
-    submitBtn.textContent = "Locked In ✓";
-  } else {
-    submitBtn.disabled = !allAssigned;
-    submitBtn.textContent = "Lock In Choices";
-  }
-}
-
-function resetDragState() {
-  isDragging = false;
-  document.querySelectorAll(".banas-card.dragging").forEach((el) => {
-    el.classList.remove("dragging");
-  });
-  document.querySelectorAll(".slot-drop").forEach((z) => z.classList.remove("drag-over"));
-}
-
 function connect() {
   return new Promise((resolve, reject) => {
     if (ws) {
@@ -417,6 +367,7 @@ function scheduleReconnect() {
           const session = JSON.parse(saved);
           playerId = session.playerId || null;
           roomCode = session.roomCode || null;
+          playerToken = session.token || null;
         } catch {
           // ignore
         }
@@ -426,7 +377,7 @@ function scheduleReconnect() {
     attemptingReconnect = true;
     try {
       await connect();
-      send({ type: "reconnect", playerId, roomCode });
+      send({ type: "reconnect", playerId, roomCode, token: playerToken });
       setTimeout(() => {
         if (attemptingReconnect) {
           attemptingReconnect = false;
@@ -451,10 +402,7 @@ function failReconnectSilently() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  clearSavedSession();
-  playerId = null;
-  roomCode = null;
-  state = null;
+  clearLocalGame();
   showScreen("lobby");
 }
 
@@ -484,15 +432,15 @@ function handleMessage(msg) {
       setConnectionBanner(false);
       markPongReceived();
       playerId = msg.playerId;
-      if (msg.roomCode) roomCode = msg.roomCode;
-      else if (msg.state?.roomCode) roomCode = msg.state.roomCode;
+      playerToken = msg.token ?? playerToken;
+      roomCode = msg.roomCode ?? msg.state?.roomCode ?? roomCode;
       if (msg.state) applyState(msg.state);
       saveSession();
-      if (msg.type === "reconnected") toast("Reconnected — game resumed.", "info");
+      if (msg.type === "reconnected") toast("You're back in the game.", "info");
       break;
     case "reconnect-failed":
       failReconnectSilently();
-      toast("Could not resume — room is gone. Start a new game.", "error");
+      toast("That game has ended. Start a new one!", "info");
       break;
     case "state":
       markPongReceived();
@@ -504,607 +452,611 @@ function handleMessage(msg) {
         scheduleReconnect();
         break;
       }
+      soloStarting = false;
       toast(msg.message);
-      // Restore submit / next controls if the server rejected an action
-      if (state?.phase === "assigning" && !state.myAssignment) {
-        syncSubmitButton();
-        scheduleRenderAssign(true);
-      }
-      if (state?.phase === "round-summary") {
-        const nextBtn = document.getElementById("btn-next");
-        if (nextBtn) nextBtn.disabled = false;
-      }
+      if (msg.message === "Room not found.") $("room-code").select();
+      if (state?.phase === "assigning") renderLockBar();
+      if (state?.phase === "round-summary" && !revealing && !state.winnerId) renderRecapActions();
       break;
     case "left":
-      resetLocalGame();
       break;
   }
 }
 
-function applyState(s) {
-  const prevPhase = state?.phase;
-  const prevState = state;
-  state = s;
-  isHost = s.players?.find((p) => p.id === playerId)?.isHost ?? false;
-
-  switch (s.phase) {
-    case "lobby":
-      renderWaiting();
-      showScreen("waiting");
-      break;
-    case "assigning":
-      resetDragState();
-      if (prevPhase !== "assigning" || needsAssignDomRefresh(prevState, s)) {
-        assignments = s.myAssignment
-          ? { ...s.myAssignment }
-          : { power: null, speed: null, intelligence: null };
-        selectedCardId = null;
-        syncSubmitButton();
-        scheduleRenderAssign(true);
-      } else {
-        updateAssignStatusOnly();
-        syncSubmitButton();
-      }
-      showScreen("assign");
-      break;
-    case "resolving":
-      selectedCardId = null;
-      resetDragState();
-      pendingAssignRender = false;
-      scheduleRenderAssign(true);
-      showScreen("assign");
-      document.getElementById("submit-status").textContent = "Resolving challenges…";
-      break;
-    case "round-summary":
-      selectedCardId = null;
-      renderResults();
-      showScreen("results");
-      break;
-    case "finished":
-      selectedCardId = null;
-      renderFinished();
-      showScreen("finished");
-      break;
-  }
-}
-
-function renderScoreboard(containerId) {
-  const el = document.getElementById(containerId);
-  if (!el || !state) return;
-  el.innerHTML = state.players
-    .map(
-      (p) => `
-    <div class="score-pill ${p.id === playerId ? "me" : ""} ${!p.connected && !p.isAi ? "offline" : ""}">
-      ${escapeHtml(p.name)}${p.isHost ? " 👑" : ""}${p.isAi ? " 🤖" : ""}${!p.connected && !p.isAi ? " · offline" : ""}
-      <span class="pts">${p.score}</span>
-    </div>`
-    )
-    .join("");
-}
-
-function renderWaiting() {
-  document.getElementById("display-room-code").textContent = state.roomCode;
-  document.getElementById("player-list").innerHTML = state.players
-    .map(
-      (p) => `
-    <li class="${p.connected || p.isAi ? "" : "offline"}">
-      <span>${escapeHtml(p.name)}${p.isAi ? " 🤖" : ""}</span>
-      <span>
-        ${p.isHost ? '<span class="host-badge">Host</span>' : ""}
-        ${p.isAi ? '<span class="ai-badge">AI</span>' : ""}
-      </span>
-    </li>`
-    )
-    .join("");
-
-  const aiCount = state.players.filter((p) => p.isAi).length;
-  const humanCount = state.players.filter((p) => !p.isAi).length;
-  document.getElementById("waiting-hint").textContent =
-  aiCount > 0
-    ? `${state.players.length}/4 players (${aiCount} AI) · max 4 including bots · Share code ${state.roomCode}`
-    : `${state.players.length}/4 players · max 4 including bots · Share code ${state.roomCode}`;
-
-  const hostControls = document.getElementById("host-controls");
-  const hostWait = document.getElementById("host-wait-msg");
-  const startBtn = document.getElementById("btn-start");
-  const addAiBtn = document.getElementById("btn-add-ai");
-  const seatsLeft = 4 - state.players.length;
-
-  if (isHost) {
-    hostControls.hidden = false;
-    hostWait.hidden = true;
-    startBtn.disabled = state.players.length < 2;
-    startBtn.textContent = state.players.length < 2 ? "Need 2+ players" : "Start Game";
-    addAiBtn.hidden = seatsLeft <= 0;
-    addAiBtn.textContent =
-      seatsLeft <= 0
-        ? "Room full (4 max)"
-        : seatsLeft === 1
-          ? "+ Add AI Opponent (1 seat left)"
-          : `+ Add AI Opponent (${seatsLeft} seats left)`;
-  } else {
-    hostControls.hidden = true;
-    hostWait.hidden = false;
-  }
-}
-
-function updateSelectedHint() {
-  const hint = document.getElementById("selected-hint");
-  const nameEl = document.getElementById("selected-card-name");
-  if (!selectedCardId) {
-    hint.hidden = true;
-    return;
-  }
-  const card = state?.myHand?.find((c) => c.id === selectedCardId);
-  if (!card) {
-    hint.hidden = true;
-    return;
-  }
-  hint.hidden = false;
-  nameEl.textContent = `${card.name} — ${card.flavor}`;
-}
-
-function cardEl(card, { inHand = false, inSlot = false } = {}) {
-  const div = document.createElement("div");
-  div.className = `banas-card family-${card.family}`;
-  if (selectedCardId === card.id) div.classList.add("selected");
-  div.dataset.cardId = card.id;
-  div.title = `${card.name} — P${card.power} · S${card.speed} · I${card.intelligence}`;
-  if (inHand) div.dataset.inHand = "true";
-  if (inSlot) div.dataset.inSlot = "true";
-  div.innerHTML = `
-    <img src="${card.image}" alt="${escapeHtml(card.name)}: ${escapeHtml(card.flavor)}" loading="lazy" draggable="false" />`;
-
-  if (inHand && !IS_TOUCH) {
-    div.draggable = true;
-  }
-
-  return div;
-}
-
-function onDragStart(e) {
-  const card = e.target.closest(".banas-card[data-in-hand]");
-  if (!card || state?.myAssignment) return;
-  const cardId = card.dataset.cardId;
-  if (!cardId) return;
-  isDragging = true;
-  e.dataTransfer.setData("text/plain", cardId);
-  e.dataTransfer.effectAllowed = "move";
-  card.classList.add("dragging");
-}
-
-function onDragEnd(e) {
-  resetDragState();
-  e.target.closest(".banas-card")?.classList.remove("dragging");
-  if (pendingAssignRender) scheduleRenderAssign(true);
-}
-
-function updateSlotHighlights() {
-  document.querySelectorAll(".slot-drop").forEach((zone) => {
-    const stat = zone.dataset.stat;
-    zone.classList.toggle("slot-highlight", !!selectedCardId && !assignments[stat]);
-  });
-}
-
-function initAssignBoard() {
-  if (assignBoardReady) return;
-  assignBoardReady = true;
-
-  const board = document.querySelector(".assign-layout");
-  if (!board) return;
-
-  board.addEventListener("click", (e) => {
-    if (state?.myAssignment) return;
-
-    const zone = e.target.closest(".slot-drop");
-    if (zone) {
-      const stat = zone.dataset.stat;
-      if (selectedCardId) {
-        assignCardToStat(selectedCardId, stat);
-        selectedCardId = null;
-      } else if (assignments[stat]) {
-        selectedCardId = assignments[stat];
-        assignments[stat] = null;
-        scheduleRenderAssign();
-      }
-      return;
-    }
-
-    const card = e.target.closest(".banas-card[data-in-hand]");
-    if (card) {
-      const cardId = card.dataset.cardId;
-      selectedCardId = selectedCardId === cardId ? null : cardId;
-      scheduleRenderAssign();
-      return;
-    }
-
-    const slotCard = e.target.closest(".banas-card[data-in-slot]");
-    if (slotCard) {
-      const cardId = slotCard.dataset.cardId;
-      const stat = Object.entries(assignments).find(([, id]) => id === cardId)?.[0];
-      if (stat) {
-        assignments[stat] = null;
-        selectedCardId = cardId;
-        scheduleRenderAssign();
-      }
-    }
-  });
-
-  if (!IS_TOUCH) {
-    board.addEventListener("dragstart", onDragStart);
-    board.addEventListener("dragend", onDragEnd);
-
-    board.addEventListener("dragover", (e) => {
-      const zone = e.target.closest(".slot-drop");
-      if (!zone || state?.myAssignment) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      document.querySelectorAll(".slot-drop").forEach((z) => z.classList.remove("drag-over"));
-      zone.classList.add("drag-over");
-    });
-
-    board.addEventListener("dragleave", (e) => {
-      const zone = e.target.closest(".slot-drop");
-      if (zone && !zone.contains(e.relatedTarget)) {
-        zone.classList.remove("drag-over");
-      }
-    });
-
-    board.addEventListener("drop", (e) => {
-      const zone = e.target.closest(".slot-drop");
-      if (!zone || state?.myAssignment) return;
-      e.preventDefault();
-      zone.classList.remove("drag-over");
-      const cardId = e.dataTransfer.getData("text/plain");
-      if (cardId) {
-        assignCardToStat(cardId, zone.dataset.stat);
-        selectedCardId = null;
-      }
-      resetDragState();
-    });
-  }
-
-  // Safety net: HTML5 drag can skip dragend if the node is removed mid-drag.
-  document.addEventListener("dragend", () => {
-    if (!isDragging) return;
-    resetDragState();
-    if (pendingAssignRender) scheduleRenderAssign(true);
-  });
-}
-
-function assignCardToStat(cardId, stat) {
-  for (const [s, id] of Object.entries(assignments)) {
-    if (id === cardId) assignments[s] = null;
-  }
-  assignments[stat] = cardId;
-  scheduleRenderAssign();
-}
-
-function renderAssign() {
-  updateAssignStatusOnly();
-
-  const instruction = document.getElementById("assign-instruction");
-  const locked = !!state.myAssignment;
-  instruction.textContent = locked
-    ? "Waiting for other players to lock in…"
-    : IS_TOUCH
-      ? "Tap a card, then tap a stat slot to assign it."
-      : "Tap or drag each card to a stat slot, then lock in.";
-
-  updateSelectedHint();
-
-  const handEl = document.getElementById("hand-cards");
-  handEl.innerHTML = "";
-  const assignedIds = new Set(Object.values(assignments).filter(Boolean));
-  const unassigned = (state.myHand ?? []).filter((c) => !assignedIds.has(c.id));
-
-  if (!locked) {
-    for (const card of unassigned) {
-      handEl.appendChild(cardEl(card, { inHand: true }));
-    }
-  }
-  if (unassigned.length === 0 || locked) {
-    if (locked) {
-      handEl.innerHTML = '<p class="hint" style="margin:auto">Choices locked — waiting for opponents…</p>';
-    } else {
-      handEl.innerHTML = '<p class="hint" style="margin:auto">All cards assigned!</p>';
-    }
-  }
-
-  for (const stat of ["power", "speed", "intelligence"]) {
-    const zone = document.querySelector(`.slot-drop[data-stat="${stat}"]`);
-    zone.innerHTML = "";
-    zone.classList.toggle("filled", !!assignments[stat]);
-    if (assignments[stat]) {
-      const card = state.myHand.find((c) => c.id === assignments[stat]);
-      if (card) zone.appendChild(cardEl(card, { inSlot: !locked }));
-    } else if (!locked && !assignments[stat] && selectedCardId) {
-      zone.innerHTML = '<span class="slot-placeholder">Tap to place here</span>';
-    } else if (!assignments[stat]) {
-      zone.innerHTML = '<span class="slot-placeholder">Drop card here</span>';
-    }
-  }
-
-  if (!locked) updateSlotHighlights();
-
-  syncSubmitButton();
-}
-
-/** Fire > Metal > Earth > Water > Fire — mirrors server trump rules. */
-const TRUMP_BEATS = {
-  fire: "metal",
-  metal: "earth",
-  earth: "water",
-  water: "fire",
-  special: null,
+const STATS = ["power", "speed", "intelligence"];
+const STAT = {
+  power: { name: "Power", icon: "⚡" },
+  speed: { name: "Speed", icon: "💨" },
+  intelligence: { name: "Intelligence", short: "Smarts", icon: "🧠" },
+};
+/** Fire > Metal > Earth > Water > Fire. Mirrors the server's trump rules. */
+const FAMILY = {
+  fire: { name: "Fire", icon: "🔥", beats: "metal", losesTo: "water" },
+  metal: { name: "Metal", icon: "⚙️", beats: "earth", losesTo: "fire" },
+  earth: { name: "Earth", icon: "🌱", beats: "water", losesTo: "metal" },
+  water: { name: "Water", icon: "💧", beats: "fire", losesTo: "earth" },
+  special: { name: "Special", icon: "⭐" },
 };
 
-function familyBeats(attacker, defender) {
-  if (attacker === "special" || defender === "special") return false;
-  return TRUMP_BEATS[attacker] === defender;
-}
+const $ = (id) => document.getElementById(id);
+const shortName = (card) => card.name.replace(/ Banas$/, "");
+const playerById = (id) => state?.players.find((p) => p.id === id);
+const nameOf = (id) => (id === playerId ? "You" : playerById(id)?.name ??
+    state?.lastRoundResult?.challenges[0]?.plays.find((p) => p.playerId === id)?.playerName ?? "Player");
+const listNames = (names) =>
+  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
-function sortPlaysBySeat(plays) {
-  const order = new Map((state?.players ?? []).map((p, i) => [p.id, i]));
-  return [...plays].sort(
-    (a, b) => (order.get(a.playerId) ?? 0) - (order.get(b.playerId) ?? 0)
-  );
-}
+/* ---------- Choosing screen ---------- */
 
-/** Clockwise neighbor edges — always drawn; `trumped` when family trump applies. */
-function getClockwiseEdges(plays) {
-  const sorted = sortPlaysBySeat(plays);
-  const edges = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const current = sorted[i];
-    const neighbor = sorted[(i + 1) % sorted.length];
-    // Same direction as the engine: clockwise neighbor challenges current.
-    edges.push({
-      fromId: neighbor.playerId,
-      toId: current.playerId,
-      trumped: familyBeats(neighbor.card.family, current.card.family),
-    });
+function resetAssignments() {
+  selectedCardId = null;
+  confirmingOrder = false;
+  if (state.myAssignment) {
+    assignments = { ...state.myAssignment };
+    return;
   }
-  return edges;
+  STATS.forEach((stat, i) => { assignments[stat] = state.myHand?.[i]?.id ?? null; });
 }
 
-function playNodeHtml(play, ch, seat) {
-  const isWinner = play.playerId === ch.winnerId;
-  const isEliminated = ch.eliminated?.includes(play.playerId);
-  const isAi = state.players.find((pl) => pl.id === play.playerId)?.isAi;
-  const statLabels = { power: "Power", speed: "Speed", intelligence: "Intelligence" };
-  return `
-    <div class="trump-node seat-${seat} ${isWinner ? "is-winner" : ""} ${isEliminated ? "is-eliminated" : ""}"
-         data-player-id="${play.playerId}">
-      <div class="player-name">${escapeHtml(play.playerName)}${isAi ? " 🤖" : ""}</div>
-      ${cardHtmlSmall(play.card)}
-      <div class="play-stat">${statLabels[ch.stat]}: <strong>${play.card[ch.stat]}</strong></div>
-    </div>`;
+function statOf(cardId) {
+  return STATS.find((s) => assignments[s] === cardId);
 }
 
-function renderTrumpDiagram(ch) {
-  const sorted = sortPlaysBySeat(ch.plays);
-  const n = sorted.length;
-  const shape = n === 3 ? "triangle" : n === 4 ? "diamond" : "row";
-  const edges = n >= 3 ? getClockwiseEdges(ch.plays) : [];
-  const nodes = sorted.map((p, i) => playNodeHtml(p, ch, i)).join("");
-  const anyTrump = edges.some((e) => e.trumped);
-
-  const legend = anyTrump
-    ? `<p class="trump-legend"><span class="legend-swatch legend-trump"></span> Red = family trump &nbsp;&nbsp; <span class="legend-swatch legend-check"></span> Curve = clockwise challenge</p>`
-    : `<p class="trump-legend"><span class="legend-swatch legend-check"></span> Curved arrows follow clockwise challenges — no family trump this round</p>`;
-
-  return `
-    <div class="trump-diagram trump-diagram-${shape}"
-         data-trump-edges='${JSON.stringify(edges)}'
-         aria-label="${shape} trump layout">
-      <svg class="trump-arrows" aria-hidden="true">
-        <defs>
-          <marker id="trump-arrowhead-check-${shape}" class="trump-arrowhead" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="strokeWidth">
-            <path d="M0,0 L7,3.5 L0,7 Z" fill="#8ecae6" />
-          </marker>
-          <marker id="trump-arrowhead-hit-${shape}" class="trump-arrowhead" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="strokeWidth">
-            <path d="M0,0 L7,3.5 L0,7 Z" fill="#e63946" />
-          </marker>
-        </defs>
-      </svg>
-      ${nodes}
-    </div>
-    ${legend}`;
+function artHtml(card) {
+  return `<div class="art" style="background-image:url('${card.image}')" role="presentation"></div>`;
 }
 
-function curvedArrowPath(x1, y1, x2, y2, cx, cy) {
-  const mx = (x1 + x2) / 2;
-  const my = (y1 + y2) / 2;
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-
-  // Push the control point outward from the diagram center for a circular feel.
-  let ox = mx - cx;
-  let oy = my - cy;
-  const fromCenter = Math.hypot(ox, oy);
-  if (fromCenter < 4) {
-    // Nearly through center — bend perpendicular to the chord.
-    ox = -dy;
-    oy = dx;
-  }
-  const olen = Math.hypot(ox, oy) || 1;
-  const bulge = Math.min(56, Math.max(28, len * 0.32));
-  const qx = mx + (ox / olen) * bulge;
-  const qy = my + (oy / olen) * bulge;
-  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${qx.toFixed(1)} ${qy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+function familyHtml(card) {
+  const f = FAMILY[card.family];
+  return `<div class="family family-${card.family}"><span aria-hidden="true">${f.icon}</span> ${f.name}</div>`;
 }
 
-function layoutTrumpArrows() {
-  document.querySelectorAll(".trump-diagram").forEach((diagram, idx) => {
-    const svg = diagram.querySelector(".trump-arrows");
-    if (!svg) return;
-
-    const w = diagram.clientWidth;
-    const h = diagram.clientHeight;
-    if (w < 8 || h < 8) return;
-
-    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    svg.setAttribute("width", String(w));
-    svg.setAttribute("height", String(h));
-
-    svg.querySelectorAll("path.trump-arrow-path").forEach((el) => el.remove());
-
-    let edges = [];
-    try {
-      edges = JSON.parse(diagram.dataset.trumpEdges || "[]");
-    } catch {
-      edges = [];
-    }
-
-    const diagramRect = diagram.getBoundingClientRect();
-    const cx = w / 2;
-    const cy = h / 2;
-    const nodeById = new Map(
-      [...diagram.querySelectorAll(".trump-node")].map((node) => [node.dataset.playerId, node])
-    );
-
-    const checkId = `trump-arrowhead-check-${idx}`;
-    const hitId = `trump-arrowhead-hit-${idx}`;
-    const markers = svg.querySelectorAll("marker");
-    if (markers[0]) markers[0].id = checkId;
-    if (markers[1]) markers[1].id = hitId;
-
-    for (const edge of edges) {
-      const fromEl = nodeById.get(edge.fromId);
-      const toEl = nodeById.get(edge.toId);
-      if (!fromEl || !toEl) continue;
-
-      const a = fromEl.getBoundingClientRect();
-      const b = toEl.getBoundingClientRect();
-      let x1 = a.left + a.width / 2 - diagramRect.left;
-      let y1 = a.top + a.height / 2 - diagramRect.top;
-      let x2 = b.left + b.width / 2 - diagramRect.left;
-      let y2 = b.top + b.height / 2 - diagramRect.top;
-
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const len = Math.hypot(dx, dy) || 1;
-      const pull = Math.min(42, len * 0.26);
-      x1 += (dx / len) * pull;
-      y1 += (dy / len) * pull;
-      x2 -= (dx / len) * pull;
-      y2 -= (dy / len) * pull;
-
-      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      path.setAttribute("class", `trump-arrow-path ${edge.trumped ? "is-trump" : "is-check"}`);
-      path.setAttribute("d", curvedArrowPath(x1, y1, x2, y2, cx, cy));
-      path.setAttribute("marker-end", `url(#${edge.trumped ? hitId : checkId})`);
-      path.setAttribute("fill", "none");
-      svg.appendChild(path);
-    }
-  });
-}
-
-function renderChallengePlays(ch) {
-  if (ch.plays.length >= 3) return renderTrumpDiagram(ch);
-
-  const statLabels = { power: "Power", speed: "Speed", intelligence: "Intelligence" };
-  return `
-    <div class="challenge-plays">
-      ${ch.plays
-        .map(
-          (p) => `
-        <div class="challenge-play ${p.playerId === ch.winnerId ? "challenge-play-winner" : ""} ${ch.eliminated?.includes(p.playerId) ? "is-eliminated" : ""}">
-          <div class="player-name">${escapeHtml(p.playerName)}${state.players.find((pl) => pl.id === p.playerId)?.isAi ? " 🤖" : ""}</div>
-          ${cardHtmlSmall(p.card)}
-          <div class="play-stat">${statLabels[ch.stat]}: <strong>${p.card[ch.stat]}</strong></div>
-        </div>`
-        )
-        .join("")}
-    </div>`;
-}
-
-function renderResults() {
-  renderScoreboard("scoreboard-results");
-  const result = state.lastRoundResult;
-  if (!result) return;
-
-  const gameWinner = state.winnerId
-    ? state.players.find((p) => p.id === state.winnerId)
-    : null;
-  const isMe = state.winnerId === playerId;
-
-  document.getElementById("results-title").textContent =
-    gameWinner ? "Final Round Results" : "Round Results";
-
-  const banner = document.getElementById("game-won-banner");
-  if (gameWinner) {
-    banner.hidden = false;
-    banner.textContent = isMe
-      ? "🎉 You reached 11 points — you win the game!"
-      : `🎉 ${gameWinner.name} reached 11 points and wins the game!`;
-  } else {
-    banner.hidden = true;
-  }
-
-  const statIcons = { power: "⚡", speed: "💨", intelligence: "🧠" };
-  const statLabels = { power: "Power", speed: "Speed", intelligence: "Intelligence" };
-
-  document.getElementById("challenge-results").innerHTML = result.challenges
-    .map((ch) => {
-      const winnerName = ch.winnerId
-        ? state.players.find((p) => p.id === ch.winnerId)?.name ?? "?"
-        : null;
-      const reasonClass = ch.reason === "tie" ? "tie" : ch.reason;
+function renderScores(containerId, scores) {
+  const el = $(containerId);
+  if (!el || !state) return;
+  el.innerHTML = state.players
+    .map((p) => {
+      const offline = !p.connected && !p.isAi;
+      const score = scores?.[p.id] ?? p.score;
       return `
-      <div class="challenge-card">
-        <h3>${statIcons[ch.stat] ?? ""} ${statLabels[ch.stat] ?? ch.stat} Challenge</h3>
-        ${renderChallengePlays(ch)}
-        <div class="challenge-outcome ${ch.winnerId ? "win" : ""}">
-          <span class="reason-badge ${reasonClass}">${escapeHtml(ch.reasonLabel ?? ch.reason)}</span>
-          ${ch.winnerId
-            ? `<div class="outcome-winner">🏆 ${escapeHtml(winnerName)} wins!</div>`
-            : `<div class="outcome-winner">🤝 Tie — no point</div>`}
-          <div class="outcome-detail">${escapeHtml(ch.detail)}</div>
-        </div>
+      <div class="score-cell ${p.id === playerId ? "me" : ""} ${offline ? "offline" : ""}">
+        <span class="score-name">${p.id === playerId ? "You" : escapeHtml(p.name)}</span>
+        <span class="score-pts">${score}</span>
+        ${offline ? '<span class="score-note">offline</span>' : ""}
       </div>`;
     })
     .join("");
+}
 
-  requestAnimationFrame(() => {
-    layoutTrumpArrows();
-    requestAnimationFrame(layoutTrumpArrows);
-  });
+function renderFamilyStrip() {
+  const hand = state.myHand ?? [];
+  const card = hand.find((c) => c.id === selectedCardId);
+  const f = card && FAMILY[card.family];
+  const strip = $("family-strip");
+  const order = ["fire", "metal", "earth", "water", "fire"];
+  strip.innerHTML = order
+    .map((key, i) => {
+      const lit = !f || (f.beats && (key === card.family || key === f.beats || key === f.losesTo));
+      return `${i ? '<span class="gt" aria-hidden="true">›</span>' : ""}<span class="fam ${lit ? "" : "dim"}">${FAMILY[key].icon}${i < 4 ? ` ${FAMILY[key].name}` : ""}</span>`;
+    })
+    .join("");
+  strip.setAttribute("aria-label", "Fire beats Metal, Metal beats Earth, Earth beats Water, Water beats Fire");
 
-  const nextBtn = document.getElementById("btn-next");
-  const waitMsg = document.getElementById("results-wait");
+  $("family-hint").textContent = !f
+    ? "› means beats. Otherwise bigger wins."
+    : f.beats
+      ? `${f.name} beats ${FAMILY[f.beats].name}, loses to ${FAMILY[f.losesTo].name}.`
+      : "Special: no family. Bigger number wins.";
 
-  nextBtn.disabled = false;
-  if (state.winnerId) {
-    nextBtn.textContent = "See Victory 🎉";
-    nextBtn.hidden = !isHost;
-    waitMsg.hidden = isHost;
-    waitMsg.textContent = "Waiting for host to continue…";
-  } else {
-    nextBtn.textContent = "Next Round →";
-    nextBtn.hidden = !isHost;
-    waitMsg.hidden = isHost;
-    waitMsg.textContent = "Waiting for host to start the next round…";
+  // With 3-4 players only the next seat can knock you out.
+  const seat = $("seat-hint");
+  const n = state.players.length;
+  seat.hidden = n < 3;
+  if (n >= 3) {
+    if (card?.family === "special") {
+      seat.innerHTML = "<span>Specials can't be knocked out</span><span>or knock anyone out</span>";
+      return;
+    }
+    const me = state.players.findIndex((p) => p.id === playerId);
+    const next = state.players[(me + 1) % n].name;
+    const prev = state.players[(me + n - 1) % n].name;
+    seat.innerHTML = `<span>You can knock out <strong>${escapeHtml(prev)}</strong></span><span><strong>${escapeHtml(next)}</strong> can knock you out</span>`;
   }
 }
 
-function cardHtmlSmall(card) {
+function boardCardHtml(card, stat) {
+  const selected = selectedCardId === card.id;
+  const other = selectedCardId && !selected;
+  const locked = !!state.myAssignment;
+  const picked = other && state.myHand.find((c) => c.id === selectedCardId);
+  const label = `${shortName(card)}, ${FAMILY[card.family].name} family, placed on ${STAT[stat].name}. ${STATS.map((s) => `${STAT[s].name} ${card[s]}`).join(", ")}.${other ? ` Swap with ${shortName(picked)}.` : ""}`;
   return `
-    <div class="banas-card family-${card.family}" title="${escapeHtml(card.name)} — ${escapeHtml(card.flavor)} — P${card.power} · S${card.speed} · I${card.intelligence}">
-      <img src="${card.image}" alt="${escapeHtml(card.name)}: ${escapeHtml(card.flavor)}" draggable="false" />
+    <div class="play-card card-3d ${selected ? "selected" : ""} ${other ? "swap-target" : ""} ${locked ? "locked" : ""}"
+         role="button" tabindex="0" data-tilt data-fam="${card.family}" data-card-id="${card.id}" aria-pressed="${selected}" aria-disabled="${locked}"
+         aria-label="${escapeHtml(label)}" ${IS_TOUCH || locked ? "" : 'draggable="true"'}>
+      ${artHtml(card)}
+      ${other ? `<div class="swap-badge">Swap here<br><strong>${STAT[stat].icon} ${picked[stat]}</strong></div>` : ""}
+      <div class="play-name">${escapeHtml(shortName(card))}</div>
+      ${familyHtml(card)}
+      <div class="stat-list">
+        ${STATS.map((s) => `<div class="stat-row ${s === stat ? "active" : ""}"><span>${STAT[s].icon}</span><strong>${card[s]}</strong></div>`).join("")}
+      </div>
     </div>`;
 }
 
-function renderFinished() {
-  const winner = state.players.find((p) => p.id === state.winnerId);
-  const isMe = state.winnerId === playerId;
-  document.getElementById("winner-text").textContent =
-    isMe ? "🎉 You win!" : winner ? `🎉 ${winner.name} wins!` : "Game Over!";
-  renderScoreboard("scoreboard-final");
-  document.getElementById("btn-play-again").hidden = !isHost;
+function renderAssign() {
+  $("header-title").textContent = `Round ${state.round}`;
+  renderScores("scoreboard");
+  renderFamilyStrip();
+
+  const locked = !!state.myAssignment;
+  const topScore = Math.max(...state.players.map((p) => p.score));
+  $("assign-instruction").textContent = locked
+    ? "Locked in!"
+    : selectedCardId
+      ? "Now tap another card to swap."
+      : topScore >= 10
+        ? "Match point! Tap two cards to swap."
+        : "Tap two cards to swap their spots.";
+
+  const focusedId = document.activeElement?.dataset?.cardId;
+  $("board").innerHTML = STATS.map((stat) => {
+    const card = state.myHand?.find((c) => c.id === assignments[stat]);
+    if (!card) return "";
+    return `
+      <div class="column">
+        <h3><span aria-hidden="true">${STAT[stat].icon}</span> ${STAT[stat].name}</h3>
+        ${boardCardHtml(card, stat)}
+        <button type="button" class="view-card" data-view-card="${card.id}" aria-label="See the full ${escapeHtml(card.name)} card">🔍 See card</button>
+      </div>`;
+  }).join("");
+  if (focusedId) document.querySelector(`.play-card[data-card-id="${focusedId}"]`)?.focus();
+  $("board").classList.toggle("coach", !locked && !selectedCardId && !hasSwapped());
+  renderLockBar();
 }
+
+function renderLockBar() {
+  const btn = $("btn-submit");
+  const locked = !!state.myAssignment;
+  const offline = state.players.filter((p) => !p.isAi && !p.connected).map((p) => p.name);
+  btn.disabled = locked;
+  btn.textContent = locked ? "Locked in ✓" : confirmingOrder ? "Yes, keep this order" : "Lock in";
+  $("submit-status").textContent = offline.length
+    ? `Waiting for ${listNames(offline)} to reconnect…`
+    : confirmingOrder
+      ? selectedCardId
+        ? "You picked a card but didn't swap it."
+        : "You haven't swapped any cards. Happy with these spots?"
+      : locked
+        ? `Waiting for ${listNames(state.players.filter((p) => !state.readyIds.includes(p.id)).map((p) => p.name)) || "the results"}…`
+        : `${state.submittedCount} of ${state.totalPlayers} players ready`;
+}
+
+function hasSwapped() {
+  try { return localStorage.getItem(SWAPPED_KEY) === "1"; } catch { return true; }
+}
+
+function rememberSwapped() {
+  try { localStorage.setItem(SWAPPED_KEY, "1"); } catch { /* ignore */ }
+}
+
+function swapCards(a, b) {
+  const sa = statOf(a);
+  const sb = statOf(b);
+  if (!sa || !sb || a === b) return;
+  assignments[sa] = b;
+  assignments[sb] = a;
+  selectedCardId = null;
+  confirmingOrder = false;
+  rememberSwapped();
+  renderAssign();
+  const card = (id) => state.myHand.find((c) => c.id === id);
+  announce(`${shortName(card(a))} is now on ${STAT[sb].name}, ${shortName(card(b))} on ${STAT[sa].name}.`);
+}
+
+function pickCard(cardId) {
+  if (state?.phase !== "assigning" || state.myAssignment) return;
+  if (selectedCardId && selectedCardId !== cardId) return swapCards(selectedCardId, cardId);
+  selectedCardId = selectedCardId === cardId ? null : cardId;
+  confirmingOrder = false;
+  renderAssign();
+}
+
+function initBoard() {
+  const board = $("board");
+  board.addEventListener("click", (e) => {
+    const view = e.target.closest("[data-view-card]");
+    if (view) return showCard(view.dataset.viewCard);
+    const card = e.target.closest(".play-card");
+    if (card) pickCard(card.dataset.cardId);
+  });
+  board.addEventListener("keydown", (e) => {
+    const card = e.target.closest(".play-card");
+    if (!card || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    pickCard(card.dataset.cardId);
+  });
+  board.addEventListener("dragstart", (e) => {
+    const card = e.target.closest(".play-card");
+    if (!card || state?.myAssignment) return;
+    e.dataTransfer.setData("text/plain", card.dataset.cardId);
+    e.dataTransfer.effectAllowed = "move";
+  });
+  board.addEventListener("dragover", (e) => {
+    if (e.target.closest(".play-card")) e.preventDefault();
+  });
+  board.addEventListener("drop", (e) => {
+    const target = e.target.closest(".play-card");
+    if (!target || state?.phase !== "assigning" || state.myAssignment) return;
+    e.preventDefault();
+    swapCards(e.dataTransfer.getData("text/plain"), target.dataset.cardId);
+  });
+}
+
+function showCard(cardId) {
+  const card = state?.myHand?.find((c) => c.id === cardId);
+  if (!card) return;
+  $("card-modal-img").src = card.image;
+  $("card-modal-img").alt = `${card.name}: ${card.flavor}`;
+  $("card-title").textContent = card.name;
+  $("card-modal-3d").dataset.fam = card.family;
+  resetTilt($("card-modal-3d"));
+  openModal("card-modal");
+}
+
+/* ---------- 3D cards: lean toward the finger or mouse ---------- */
+
+const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
+let tilted = null;
+
+function resetTilt(el) {
+  for (const v of ["--rx", "--ry", "--mx", "--my"]) el?.style.removeProperty(v);
+  el?.classList.remove("tilting");
+  if (tilted === el) tilted = null;
+}
+
+function tiltCard(e) {
+  const card = e.target.closest?.("[data-tilt]");
+  if (tilted && tilted !== card) resetTilt(tilted);
+  if (!card || REDUCED_MOTION.matches) return;
+  // Measure the flat parent: the card's own box changes as it leans.
+  const box = card.parentElement.getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
+  const y = Math.min(1, Math.max(0, (e.clientY - box.top) / box.height));
+  const max = card.id === "card-modal-3d" ? 24 : 15;
+  card.style.setProperty("--ry", `${((x - 0.5) * 2 * max).toFixed(1)}deg`);
+  card.style.setProperty("--rx", `${((0.5 - y) * 2 * max).toFixed(1)}deg`);
+  card.style.setProperty("--mx", `${(x * 100).toFixed(0)}%`);
+  card.style.setProperty("--my", `${(y * 100).toFixed(0)}%`);
+  card.classList.add("tilting");
+  tilted = card;
+}
+
+document.addEventListener("pointerdown", tiltCard);
+document.addEventListener("pointermove", tiltCard);
+document.addEventListener("pointercancel", () => resetTilt(tilted));
+document.addEventListener("pointerup", (e) => { if (e.pointerType !== "mouse") resetTilt(tilted); });
+document.documentElement.addEventListener("pointerleave", () => resetTilt(tilted));
+
+/* ---------- Reveal: one challenge at a time, moved on by the player ---------- */
+
+function startReveal() {
+  readyToMoveOn = false;
+  revealing = true;
+  revealStep = 0;
+  revealedRound = state.round;
+  renderReveal();
+}
+
+/** Scores as they stood after the first `count` challenges, so nothing is spoiled. */
+function scoresAfterSteps(count) {
+  const { challenges, scoresAfter } = state.lastRoundResult;
+  const scores = { ...scoresAfter };
+  for (const ch of challenges.slice(count)) if (ch.winnerId) scores[ch.winnerId] -= 1;
+  return scores;
+}
+
+function seatOrder(plays) {
+  const order = new Map(state.players.map((p, i) => [p.id, i]));
+  return [...plays].sort((a, b) => (order.get(a.playerId) ?? 0) - (order.get(b.playerId) ?? 0));
+}
+
+/** Who knocked this play out: the next seat round the table. */
+function knockedOutBy(ch, play) {
+  if (!ch.eliminated?.includes(play.playerId)) return null;
+  const seats = seatOrder(ch.plays);
+  return seats[(seats.findIndex((p) => p.playerId === play.playerId) + 1) % seats.length];
+}
+
+function outcomeTitle(ch) {
+  if (!ch.winnerId) return "No point this time";
+  const wonGame = ch.winnerId === state.winnerId && ch === state.lastRoundResult.challenges.at(-1);
+  if (ch.winnerId === playerId) return wonGame ? "You win the point and the game!" : "You win the point!";
+  return `${nameOf(ch.winnerId)} wins the point${wonGame ? " and the game" : ""}`;
+}
+
+/** Says why in one line, always naming whoever caused a surprising result. */
+function outcomeReason(ch) {
+  const alive = ch.plays.filter((p) => !ch.eliminated?.includes(p.playerId));
+  if (!alive.length) return "Everyone got knocked out.";
+  const value = (p) => p.card[ch.stat];
+  const family = (p) => FAMILY[p.card.family].name;
+  const whose = (p) => (p.playerId === playerId ? "Your" : `${nameOf(p.playerId)}'s`);
+  const ranked = [...alive].sort((a, b) => value(b) - value(a));
+  const best = ranked[0];
+
+  if (ch.plays.length === 2) {
+    const other = ch.plays.find((p) => p !== best);
+    if (alive.length === 1) return `${family(best)} beats ${family(other)}! Numbers don't matter.`;
+    if (!ch.winnerId) return `It's a tie: ${value(best)} and ${value(best)}.`;
+    const special = ch.plays.find((p) => p.card.family === "special");
+    return `${special ? `${shortName(special.card)} is Special, so numbers decide: ` : "Bigger number: "}${value(best)} beats ${value(ranked[1])}.`;
+  }
+
+  // Explain the knockout that mattered: yours, or a number that would have won.
+  const out = ch.plays
+    .filter((p) => ch.eliminated?.includes(p.playerId))
+    .filter((p) => p.playerId === playerId || value(p) >= value(best))
+    .sort((a, b) => (b.playerId === playerId) - (a.playerId === playerId) || value(b) - value(a))[0];
+  const end = ch.winnerId ? `${value(best)} wins.` : `${value(best)} ties with ${value(best)}.`;
+  if (out) {
+    const by = knockedOutBy(ch, out);
+    return `${whose(by)} ${family(by)} knocked out ${out.playerId === playerId ? "your" : whose(out)} ${value(out)}. ${end}`;
+  }
+  return ch.winnerId ? (ranked[1] ? `Biggest number: ${value(best)} beats ${value(ranked[1])}.` : "Last one standing!") : `It's a tie: ${value(best)} and ${value(best)}.`;
+}
+
+function playHtml(ch, play, i) {
+  const by = knockedOutBy(ch, play);
+  const won = play.playerId === ch.winnerId;
+  return `
+    <div class="reveal-play ${won ? "won" : ""} ${by ? "out" : ""}" style="--i:${i}">
+      <div class="reveal-name">${escapeHtml(nameOf(play.playerId))}</div>
+      <div class="reveal-card card-3d" data-fam="${play.card.family}">
+        ${artHtml(play.card)}
+        <div class="play-name">${escapeHtml(shortName(play.card))}</div>
+        ${familyHtml(play.card)}
+        <div class="reveal-value">${play.card[ch.stat]}</div>
+      </div>
+      <div class="reveal-tag">${won ? "🏆 +1" : by ? `✕ Out<br><small>${FAMILY[by.card.family].icon} by ${escapeHtml(by.playerId === playerId ? "you" : nameOf(by.playerId))}</small>` : ""}</div>
+    </div>`;
+}
+
+function renderReveal() {
+  const { challenges } = state.lastRoundResult;
+  const ch = challenges[revealStep];
+  const last = revealStep === challenges.length - 1;
+  $("header-title").textContent = `Round ${state.round}`;
+  $("reveal").hidden = false;
+  $("recap").hidden = true;
+  // The point lands after the cards have turned over, so the score doesn't spoil it.
+  const showStep = revealStep;
+  const showPoint = () => {
+    if (revealing && revealStep === showStep) renderScores("scoreboard-results", scoresAfterSteps(showStep + 1));
+  };
+  renderScores("scoreboard-results", scoresAfterSteps(showStep));
+  if (REDUCED_MOTION.matches) showPoint();
+  else setTimeout(showPoint, 800);
+  $("reveal-title").innerHTML = `<span aria-hidden="true">${STAT[ch.stat].icon}</span> ${STAT[ch.stat].name} <small>${revealStep + 1} of ${challenges.length}</small>`;
+  $("reveal-plays").innerHTML = seatOrder(ch.plays).map((p, i) => playHtml(ch, p, i)).join("");
+  $("reveal-plays").dataset.count = ch.plays.length;
+  $("reveal-outcome").className = `reveal-outcome ${ch.winnerId === playerId ? "mine" : ""}`;
+  $("reveal-outcome").innerHTML = `<strong>${escapeHtml(outcomeTitle(ch))}</strong><span>${escapeHtml(outcomeReason(ch))}</span>`;
+  labelRevealButton();
+  $("btn-reveal-skip").hidden = last;
+  guardTaps();
+  showScreen("results");
+}
+
+/** After watching every challenge there's nothing left to recap, so go straight on. */
+function labelRevealButton() {
+  const { challenges } = state.lastRoundResult;
+  const upcoming = challenges[revealStep + 1];
+  $("btn-reveal-next").textContent = upcoming
+    ? `Next: ${STAT[upcoming.stat].name}`
+    : state.winnerId ? "Final scores" : isHost || pendingState ? "Next round →" : "I'm ready →";
+}
+
+function nextReveal() {
+  if (revealStep < state.lastRoundResult.challenges.length - 1) {
+    revealStep += 1;
+    renderReveal();
+    return;
+  }
+  revealing = false;
+  if (state.winnerId) renderFinished();
+  else if (pendingState) applyPending();
+  else {
+    readyToMoveOn = true;
+    renderRecap();
+    if (isHost) send({ type: "next-round" });
+  }
+}
+
+function skipReveal() {
+  // The deciding point is the best moment of the game: jump to it, not past it.
+  if (state.winnerId) {
+    revealStep = state.lastRoundResult.challenges.length - 1;
+    renderReveal();
+    return;
+  }
+  revealing = false;
+  renderRecap();
+}
+
+/** Moves on to whatever the server did while this player was still looking. */
+function applyPending() {
+  const next = pendingState;
+  pendingState = null;
+  revealing = false;
+  readyToMoveOn = true;
+  if (next) applyState(next);
+}
+
+function renderRecap() {
+  const { challenges } = state.lastRoundResult;
+  const mine = challenges.filter((c) => c.winnerId === playerId).length;
+  $("header-title").textContent = `Round ${state.round}`;
+  $("reveal").hidden = true;
+  $("recap").hidden = false;
+  renderScores("scoreboard-results");
+  $("results-title").textContent =
+    mine === 0 ? "No points this round" : `You won ${mine} point${mine > 1 ? "s" : ""}!`;
+  $("challenge-results").innerHTML = challenges
+    .map((ch) => `
+      <details data-recap class="recap-row ${ch.winnerId === playerId ? "mine" : ""}">
+        <summary>
+          <span class="recap-stat">${STAT[ch.stat].icon} ${STAT[ch.stat].name}</span>
+          <span class="recap-winner">${ch.winnerId ? `🏆 ${escapeHtml(nameOf(ch.winnerId))}` : "No point"}</span>
+          <span class="recap-reason">${escapeHtml(outcomeReason(ch))}</span>
+        </summary>
+        <div class="reveal-plays still" data-count="${ch.plays.length}">${seatOrder(ch.plays).map((p, i) => playHtml(ch, p, i)).join("")}</div>
+      </details>`)
+    .join("");
+  // Opening the cards means still reading, so stay here until the next tap.
+  $("challenge-results").querySelectorAll("[data-recap]").forEach((row) => {
+    row.addEventListener("toggle", () => { if (row.open) readyToMoveOn = false; });
+  });
+  renderRecapActions();
+  guardTaps();
+  showScreen("results");
+}
+
+function hostName() {
+  return state.players.find((p) => p.isHost)?.name ?? "the host";
+}
+
+function renderRecapActions() {
+  const next = $("btn-next");
+  const canGo = isHost || !!pendingState;
+  next.disabled = false;
+  next.hidden = !canGo;
+  next.textContent = pendingState ? "Next round is ready →" : "Next round →";
+  $("results-wait").hidden = canGo;
+  $("results-wait").textContent = `Waiting for ${hostName()} to start the next round…`;
+}
+
+/* ---------- Finish ---------- */
+
+function renderFinished() {
+  const ranked = [...state.players].sort((a, b) => b.score - a.score);
+  const winner = playerById(state.winnerId);
+  const won = state.winnerId === playerId;
+  const me = playerById(playerId);
+  const plays = state.lastRoundResult?.challenges.findLast((c) => c.winnerId === state.winnerId)?.plays;
+  const card = plays?.find((p) => p.playerId === state.winnerId)?.card;
+
+  $("header-title").textContent = "Game over";
+  $("winner-art").innerHTML = card ? artHtml(card) : "";
+  $("winner-text").textContent = won ? "You win!" : `${winner?.name ?? "Someone"} wins!`;
+  const n = me?.score ?? 0;
+  $("winner-sub").textContent = won
+    ? "First to 11. Well played!"
+    : n >= 8 ? `So close! You got ${n} points.` : `Good game! You got ${n} point${n === 1 ? "" : "s"}.`;
+  $("final-ranking").innerHTML = ranked
+    .map((p) => `<li class="${p.id === playerId ? "me" : ""}"><span>${1 + ranked.filter((q) => q.score > p.score).length}</span><span>${p.isAi ? "🤖 " : ""}${escapeHtml(p.id === playerId ? "You" : p.name)}</span><strong>${p.score}</strong></li>`)
+    .join("");
+  $("confetti").innerHTML = won ? Array.from({ length: 26 }, (_, i) => `<i style="--x:${(i * 37) % 100}%;--d:${(i % 9) * 0.18}s;--c:${i % 5}"></i>`).join("") : "";
+
+  const canGo = isHost || !!pendingState;
+  const alone = state.players.length < 2;
+  $("btn-play-again").hidden = !canGo;
+  $("btn-play-again").textContent = pendingState ? "Join the rematch" : alone ? "Back to the room" : "Play again";
+  $("finished-wait").hidden = canGo;
+  $("finished-wait").textContent = `Waiting for ${hostName()} to start a rematch…`;
+  showScreen("finished");
+}
+
+/* ---------- Waiting room ---------- */
+
+function renderWaiting() {
+  $("display-room-code").textContent = state.roomCode;
+  $("player-list").innerHTML = state.players
+    .map((p) => `
+    <li class="${p.connected || p.isAi ? "" : "offline"}">
+      <span>${p.isAi ? "🤖 " : ""}${escapeHtml(p.name)}${p.id === playerId ? " (you)" : ""}</span>
+      ${p.isHost ? '<span class="host-badge">Host</span>' : ""}
+    </li>`)
+    .join("");
+
+  const seatsLeft = 4 - state.players.length;
+  $("waiting-hint").textContent =
+    seatsLeft > 0 ? `Room for ${seatsLeft} more` : "The room is full";
+  $("host-controls").hidden = !isHost;
+  $("host-wait-msg").hidden = isHost;
+  $("host-wait-msg").textContent = `Waiting for ${hostName()} to start…`;
+  $("btn-start").disabled = state.players.length < 2;
+  $("btn-start").textContent = state.players.length < 2 ? "Waiting for one more player" : "Start game";
+  $("btn-add-ai").hidden = seatsLeft <= 0;
+}
+
+/* ---------- State from the server ---------- */
+
+function applyState(s) {
+  // Never pull the table away from someone who is still reading the results.
+  const sameRound = s.round === state?.round && s.phase === "round-summary";
+  const reading =
+    revealing ||
+    (document.body.dataset.screen === "results" && state?.phase === "round-summary" && !readyToMoveOn);
+  if (reading && !sameRound && s.phase !== "resolving") {
+    pendingState = s;
+    if (revealing) labelRevealButton();
+    else renderRecapActions();
+    return;
+  }
+  pendingState = null;
+
+  const prev = state;
+  state = s;
+  isHost = playerById(playerId)?.isHost ?? false;
+
+  if (prev?.roomCode === s.roomCode && s.players.length > 1) {
+    const left = prev.players.filter((p) => !s.players.some((q) => q.id === p.id)).map((p) => p.name);
+    if (left.length) toast(`${listNames(left)} left the game.`, "info");
+  }
+
+  switch (s.phase) {
+    case "lobby":
+      revealedRound = 0;
+      if (soloStarting) return;
+      renderWaiting();
+      showScreen("waiting");
+      if (prev && prev.phase !== "lobby" && prev.roomCode === s.roomCode) {
+        toast("Everyone else left. Invite someone or add a bot.", "info");
+      }
+      break;
+    case "assigning":
+      soloStarting = false;
+      if (
+        !prev || prev.phase !== "assigning" || prev.round !== s.round ||
+        prev.myHand?.some((c, i) => c.id !== s.myHand?.[i]?.id) || (!prev.myAssignment && s.myAssignment)
+      ) {
+        resetAssignments();
+        renderAssign();
+        showScreen("assign");
+      } else {
+        renderScores("scoreboard");
+        renderLockBar();
+      }
+      break;
+    case "resolving":
+      break;
+    case "round-summary":
+    case "finished": {
+      const watchedLive = prev?.phase === "assigning" || prev?.phase === "resolving";
+      if (watchedLive && revealedRound !== s.round) startReveal();
+      else if (revealing) renderScores("scoreboard-results", scoresAfterSteps(revealStep + 1));
+      else if (s.winnerId) renderFinished();
+      else if (prev?.phase === "round-summary" && !$("recap").hidden) {
+        renderScores("scoreboard-results");
+        renderRecapActions();
+      } else renderRecap();
+      break;
+    }
+  }
+}
+
+/* ---------- Controls ---------- */
 
 function escapeHtml(str) {
   return String(str)
@@ -1118,110 +1070,94 @@ async function ensureConnected() {
   if (!ws || ws.readyState !== WebSocket.OPEN) await connect();
 }
 
-document.querySelectorAll(".ai-count-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".ai-count-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    selectedAiCount = Number(btn.dataset.count);
+async function enterGame(message) {
+  try {
+    await ensureConnected();
+    send(message);
+  } catch {
+    soloStarting = false;
+    toast("Can't reach the game. Check your internet and try again.");
+  }
+}
+
+function setBotCount(n) {
+  selectedAiCount = n;
+  document.querySelectorAll(".ai-count-btn").forEach((b) => {
+    const on = Number(b.dataset.count) === n;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
   });
+  try { localStorage.setItem(BOTS_KEY, String(n)); } catch { /* ignore */ }
+}
+
+document.querySelectorAll(".ai-count-btn").forEach((btn) => {
+  btn.addEventListener("click", () => setBotCount(Number(btn.dataset.count)));
 });
 
-document.getElementById("btn-create").addEventListener("click", async () => {
-  const name = requirePlayerName();
-  if (!name) return;
+$("btn-vs-ai").addEventListener("click", () => {
+  if (soloStarting) return;
+  soloStarting = true;
+  enterGame({ type: "create-vs-ai", playerName: getPlayerName(), aiCount: selectedAiCount });
+});
+
+$("btn-create").addEventListener("click", () => enterGame({ type: "create", playerName: getPlayerName() }));
+
+$("join-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const code = $("room-code").value.trim().toUpperCase();
+  if (code.length !== 4) return toast("The room code has 4 letters or numbers.");
+  enterGame({ type: "join", playerName: getPlayerName(), roomCode: code });
+});
+
+$("btn-invite").addEventListener("click", async () => {
+  const url = `${location.origin}/?room=${roomCode}`;
   try {
-    await ensureConnected();
-    send({ type: "create", playerName: name });
-    showScreen("waiting");
-  } catch {
-    toast("Could not connect to server");
+    if (navigator.share && IS_TOUCH) await navigator.share({ title: "Banas Cards", text: `Play Banas Cards with me! Room ${roomCode}`, url });
+    else {
+      await navigator.clipboard.writeText(url);
+      toast("Invite link copied!", "info");
+    }
+  } catch (err) {
+    if (err?.name !== "AbortError") toast(`Tell your friends the code: ${roomCode}`, "info");
   }
 });
 
-document.getElementById("btn-vs-ai").addEventListener("click", async () => {
-  const name = requirePlayerName();
-  if (!name) return;
-  try {
-    await ensureConnected();
-    send({ type: "create-vs-ai", playerName: name, aiCount: selectedAiCount });
-    showScreen("waiting");
-  } catch {
-    toast("Could not connect to server");
-  }
-});
+$("btn-add-ai").addEventListener("click", () => send({ type: "add-ai", aiCount: 1 }));
+$("btn-start").addEventListener("click", () => send({ type: "start" }));
 
-document.getElementById("btn-join").addEventListener("click", async () => {
-  const name = requirePlayerName();
-  if (!name) return;
-  const code = document.getElementById("room-code").value.trim().toUpperCase();
-  if (!code || code.length !== 4) return toast("Enter the code shared with you");
-  try {
-    await ensureConnected();
-    send({ type: "join", playerName: name, roomCode: code });
-    showScreen("waiting");
-  } catch {
-    toast("Could not connect to server");
-  }
-});
-
-document.getElementById("room-code")?.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") document.getElementById("btn-join")?.click();
-});
-
-document.getElementById("btn-copy-code").addEventListener("click", () => {
-  if (roomCode) {
-    navigator.clipboard.writeText(roomCode);
-    toast("Room code copied!", "info");
-  }
-});
-
-document.getElementById("btn-add-ai").addEventListener("click", () => {
-  send({ type: "add-ai", aiCount: 1 });
-});
-
-document.getElementById("btn-start").addEventListener("click", () => send({ type: "start" }));
-
-document.getElementById("btn-submit").addEventListener("click", () => {
-  const allAssigned = ["power", "speed", "intelligence"].every((s) => assignments[s]);
-  if (!allAssigned || state?.myAssignment) return;
-
-  const submitBtn = document.getElementById("btn-submit");
-  submitBtn.disabled = true;
-  submitBtn.textContent = "Locking in…";
-  selectedCardId = null;
-
-  const ok = send({ type: "assign", assignment: { ...assignments } });
-  if (!ok) {
-    syncSubmitButton();
-  }
-});
-
-document.getElementById("btn-next").addEventListener("click", () => {
-  const nextBtn = document.getElementById("btn-next");
-  if (nextBtn.disabled) return;
-  nextBtn.disabled = true;
-
-  const ok = state?.winnerId
-    ? send({ type: "view-victory" })
-    : send({ type: "next-round" });
-
-  if (!ok) {
-    nextBtn.disabled = false;
+$("btn-submit").addEventListener("click", () => {
+  if (state?.phase !== "assigning" || state.myAssignment) return;
+  // Ask when a swap is half done, and once when a new player hasn't swapped at all.
+  if ((selectedCardId || !hasSwapped()) && !confirmingOrder) {
+    confirmingOrder = true;
+    guardTaps();
+    renderLockBar();
     return;
   }
-
-  // Re-enable shortly so a rejected action can be retried; state updates also
-  // rebuild this button via renderResults().
-  setTimeout(() => {
-    if (state?.phase === "round-summary") nextBtn.disabled = false;
-  }, 1200);
+  rememberSwapped();
+  selectedCardId = null;
+  const btn = $("btn-submit");
+  btn.disabled = true;
+  btn.textContent = "Locking in…";
+  if (!send({ type: "assign", assignment: { ...assignments } })) renderLockBar();
 });
-document.getElementById("btn-play-again").addEventListener("click", () => send({ type: "play-again" }));
 
-document.getElementById("btn-exit").addEventListener("click", exitToLobby);
-document.querySelectorAll(".btn-leave").forEach((btn) => {
-  btn.addEventListener("click", exitToLobby);
+$("btn-reveal-next").addEventListener("click", nextReveal);
+$("btn-reveal-skip").addEventListener("click", skipReveal);
+
+$("btn-next").addEventListener("click", () => {
+  if (pendingState) return applyPending();
+  $("btn-next").disabled = true;
+  readyToMoveOn = true;
+  if (!send({ type: "next-round" })) $("btn-next").disabled = false;
 });
+
+$("btn-play-again").addEventListener("click", () => {
+  if (pendingState) return applyPending();
+  send({ type: "play-again" });
+});
+
+$("btn-exit").addEventListener("click", exitToLobby);
 
 function tryResumeWhenOnline() {
   if (intentionalClose) return;
@@ -1231,6 +1167,7 @@ function tryResumeWhenOnline() {
       if (!saved?.playerId || !saved?.roomCode) return;
       playerId = saved.playerId;
       roomCode = saved.roomCode;
+      playerToken = saved.token;
     } catch {
       return;
     }
@@ -1255,53 +1192,24 @@ window.addEventListener("pageshow", (e) => {
 window.addEventListener("focus", () => {
   tryResumeWhenOnline();
 });
-window.addEventListener("resize", () => {
-  if (document.getElementById("screen-results")?.classList.contains("active")) {
-    layoutTrumpArrows();
-  }
-});
 
-// Theme + modals
 syncThemeToggle();
-syncSettingsNameField();
-promptNameIfNeeded();
+syncName();
 
-document.getElementById("btn-settings").addEventListener("click", () => {
-  closeModal("rules-modal");
-  syncSettingsNameField();
+$("btn-settings").addEventListener("click", () => openModal("settings-modal"));
+$("btn-edit-name").addEventListener("click", () => {
   openModal("settings-modal");
-  document.getElementById("settings-name")?.focus();
+  $("settings-name").select();
 });
+$("btn-rules").addEventListener("click", () => openModal("rules-modal"));
+$("btn-rules-lobby").addEventListener("click", () => openModal("rules-modal"));
 
-document.getElementById("btn-rules").addEventListener("click", () => {
+$("settings-name").addEventListener("change", (e) => setPlayerName(e.target.value));
+$("name-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!setPlayerName($("settings-name").value)) return toast("Type a name first");
   closeModal("settings-modal");
-  openModal("rules-modal");
-});
-
-document.getElementById("btn-rules-lobby")?.addEventListener("click", () => {
-  closeModal("settings-modal");
-  openModal("rules-modal");
-});
-
-document.getElementById("btn-save-welcome-name")?.addEventListener("click", () => {
-  const value = document.getElementById("welcome-name")?.value ?? "";
-  if (!setPlayerName(value)) return toast("Enter your name");
-  closeModal("name-modal");
-  toast(`Welcome, ${getPlayerName()}!`, "info");
-});
-
-document.getElementById("welcome-name")?.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") document.getElementById("btn-save-welcome-name")?.click();
-});
-
-document.getElementById("btn-save-settings-name")?.addEventListener("click", () => {
-  const value = document.getElementById("settings-name")?.value ?? "";
-  if (!setPlayerName(value)) return toast("Enter your name");
   toast("Name saved", "info");
-});
-
-document.getElementById("settings-name")?.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") document.getElementById("btn-save-settings-name")?.click();
 });
 
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
@@ -1322,32 +1230,35 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeAllModals();
 });
 
+
 (async () => {
-  initAssignBoard();
+  initBoard();
+  let bots = 1;
+  try { bots = Number(localStorage.getItem(BOTS_KEY)) || 1; } catch { /* ignore */ }
+  setBotCount(Math.min(3, Math.max(1, bots)));
 
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (!saved) return;
+  const invited = new URLSearchParams(location.search).get("room");
+  if (invited) {
+    $("room-code").value = invited.slice(0, 4).toUpperCase();
+    history.replaceState(null, "", "/");
+    toast("Tap Join to enter the room.", "info");
+  }
 
-  let session;
+  let session = null;
   try {
-    session = JSON.parse(saved);
+    session = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
   } catch {
-    clearSavedSession();
-    return;
+    // ignore a damaged session
   }
-
-  const { playerId: pid, roomCode: code } = session;
-  if (!pid || !code) {
-    clearSavedSession();
-    return;
-  }
+  if (!session?.playerId || !session.roomCode || !session.token) return clearSavedSession();
 
   attemptingReconnect = true;
-  playerId = pid;
-  roomCode = code;
+  playerId = session.playerId;
+  roomCode = session.roomCode;
+  playerToken = session.token;
   try {
     await connect();
-    send({ type: "reconnect", playerId: pid, roomCode: code });
+    send({ type: "reconnect", playerId, roomCode, token: playerToken });
     setTimeout(() => {
       if (attemptingReconnect) {
         attemptingReconnect = false;

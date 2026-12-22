@@ -19,16 +19,16 @@ Open **http://localhost:3456** in your browser.
 Create a game, share the 4-letter room code with friends, and play!
 
 ### Solo vs AI
-Click **Start vs AI** and pick 1–3 bots. The game starts automatically — bots play their turns for you.
+Pick 1–3 bots and tap **Play**. The game deals straight away.
 
 ### Mobile
-On phones/tablets, **tap a card** to select it, then **tap a stat slot** to assign. Drag-and-drop still works on desktop.
+Your three cards arrive already placed. **Tap two cards to swap them**, then lock in. On desktop you can also drag one card onto another.
 
 ## How it works
 
 1. **Create or join** a room (2–4 players)
 2. Each round, you receive **3 random cards** from the 15-card deck
-3. **Assign** each card to Power, Speed, or Intelligence
+3. **Swap** them until you like which card is on Power, Speed and Intelligence
 4. Three challenges resolve each round:
    - **Family trump** (Fire → Metal → Earth → Water → Fire)
    - Special cards (Frostpaw Banas, Poseidon Banas, Einstein Banas) skip trump
@@ -54,6 +54,12 @@ On phones/tablets, **tap a card** to select it, then **tap a stat slot** to assi
 | Frostpaw Banas | Special | 90 | 50 | 60 |
 | Poseidon Banas | Special | 50 | 100 | 50 |
 | Einstein Banas | Special | 35 | 65 | 100 |
+
+## Tests
+
+```bash
+npm test
+```
 
 ## Tech
 
