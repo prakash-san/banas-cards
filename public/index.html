@@ -183,11 +183,12 @@
         <button type="button" class="modal-close" data-close-modal="card-modal" aria-label="Close">&times;</button>
       </div>
       <div class="card-stage">
-        <div id="card-modal-3d" class="card-3d" data-tilt>
+        <div id="card-modal-3d" class="card-3d" tabindex="0" role="group" aria-label="3D card. Use the arrow keys to tilt it.">
           <img id="card-modal-img" class="card-full" alt="" draggable="false" />
+          <canvas aria-hidden="true"></canvas>
         </div>
       </div>
-      <p class="hint">Slide over the card to tilt it</p>
+      <p class="hint">Slide a finger to tilt the card</p>
     </div>
   </div>
 

@@ -785,7 +785,7 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .column h3 { text-align: center; font-size: clamp(0.88rem, 3.7vw, 1.15rem); white-space: nowrap; margin-bottom: 0.25rem; }
 
 /* The bear, cropped out of the printed card. */
-.art { aspect-ratio: 1; background-size: 160%; background-position: 50% 35.5%; border-radius: 9px; }
+.art { aspect-ratio: 1; background-size: cover; background-position: center; border-radius: 9px; }
 
 .play-card {
   position: relative;
@@ -945,8 +945,6 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
   .score-pts { font-size: 1.15rem; }
   .family-box { padding: 0.2rem 0.4rem; }
   .assign-instruction { margin: 0.15rem 0; }
-  .art { aspect-ratio: 1.3; background-position: 50% 33%; }
-  .swap-badge { aspect-ratio: 1.3; }
   .action-bar .btn { min-height: 50px; }
   .stat-row.active { font-size: 1.3rem; }
 }
@@ -1090,3 +1088,20 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 @media (max-height: 700px) and (max-width: 767px) {
   .view-card { margin-top: 3px; }
 }
+
+/* Full card view: the canvas overhangs the card so the bear can lean past its frame. */
+#card-modal-3d { transition: none; }
+#card-modal-3d .card-full { transform: none; }
+#card-modal-3d canvas {
+  position: absolute;
+  top: calc(-0.14 * 100% / 1.4);
+  left: -14%;
+  width: 128%;
+  height: 120%;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateZ(1px);
+}
+#card-modal-3d canvas.ready { opacity: 1; }
+#card-modal-3d::after { opacity: 0.55; transform: translateZ(2px); }
+#card-modal .modal-panel { overflow: hidden auto; }
