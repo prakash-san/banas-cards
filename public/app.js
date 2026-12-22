@@ -571,8 +571,8 @@ function boardCardHtml(card, stat) {
   const picked = other && state.myHand.find((c) => c.id === selectedCardId);
   const label = `${shortName(card)}, ${FAMILY[card.family].name} family, placed on ${STAT[stat].name}. ${STATS.map((s) => `${STAT[s].name} ${card[s]}`).join(", ")}.${other ? ` Swap with ${shortName(picked)}.` : ""}`;
   return `
-    <div class="play-card ${selected ? "selected" : ""} ${other ? "swap-target" : ""} ${locked ? "locked" : ""}"
-         role="button" tabindex="0" data-card-id="${card.id}" aria-pressed="${selected}" aria-disabled="${locked}"
+    <div class="play-card card-3d ${selected ? "selected" : ""} ${other ? "swap-target" : ""} ${locked ? "locked" : ""}"
+         role="button" tabindex="0" data-tilt data-fam="${card.family}" data-card-id="${card.id}" aria-pressed="${selected}" aria-disabled="${locked}"
          aria-label="${escapeHtml(label)}" ${IS_TOUCH || locked ? "" : 'draggable="true"'}>
       ${artHtml(card)}
       ${other ? `<div class="swap-badge">Swap here<br><strong>${STAT[stat].icon} ${picked[stat]}</strong></div>` : ""}
@@ -699,8 +699,44 @@ function showCard(cardId) {
   $("card-modal-img").src = card.image;
   $("card-modal-img").alt = `${card.name}: ${card.flavor}`;
   $("card-title").textContent = card.name;
+  $("card-modal-3d").dataset.fam = card.family;
+  resetTilt($("card-modal-3d"));
   openModal("card-modal");
 }
+
+/* ---------- 3D cards: lean toward the finger or mouse ---------- */
+
+const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
+let tilted = null;
+
+function resetTilt(el) {
+  for (const v of ["--rx", "--ry", "--mx", "--my"]) el?.style.removeProperty(v);
+  el?.classList.remove("tilting");
+  if (tilted === el) tilted = null;
+}
+
+function tiltCard(e) {
+  const card = e.target.closest?.("[data-tilt]");
+  if (tilted && tilted !== card) resetTilt(tilted);
+  if (!card || REDUCED_MOTION.matches) return;
+  // Measure the flat parent: the card's own box changes as it leans.
+  const box = card.parentElement.getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
+  const y = Math.min(1, Math.max(0, (e.clientY - box.top) / box.height));
+  const max = card.id === "card-modal-3d" ? 24 : 15;
+  card.style.setProperty("--ry", `${((x - 0.5) * 2 * max).toFixed(1)}deg`);
+  card.style.setProperty("--rx", `${((0.5 - y) * 2 * max).toFixed(1)}deg`);
+  card.style.setProperty("--mx", `${(x * 100).toFixed(0)}%`);
+  card.style.setProperty("--my", `${(y * 100).toFixed(0)}%`);
+  card.classList.add("tilting");
+  tilted = card;
+}
+
+document.addEventListener("pointerdown", tiltCard);
+document.addEventListener("pointermove", tiltCard);
+document.addEventListener("pointercancel", () => resetTilt(tilted));
+document.addEventListener("pointerup", (e) => { if (e.pointerType !== "mouse") resetTilt(tilted); });
+document.documentElement.addEventListener("pointerleave", () => resetTilt(tilted));
 
 /* ---------- Reveal: one challenge at a time, moved on by the player ---------- */
 
@@ -776,7 +812,7 @@ function playHtml(ch, play, i) {
   return `
     <div class="reveal-play ${won ? "won" : ""} ${by ? "out" : ""}" style="--i:${i}">
       <div class="reveal-name">${escapeHtml(nameOf(play.playerId))}</div>
-      <div class="reveal-card">
+      <div class="reveal-card card-3d" data-fam="${play.card.family}">
         ${artHtml(play.card)}
         <div class="play-name">${escapeHtml(shortName(play.card))}</div>
         ${familyHtml(play.card)}
@@ -793,7 +829,14 @@ function renderReveal() {
   $("header-title").textContent = `Round ${state.round}`;
   $("reveal").hidden = false;
   $("recap").hidden = true;
-  renderScores("scoreboard-results", scoresAfterSteps(revealStep + 1));
+  // The point lands after the cards have turned over, so the score doesn't spoil it.
+  const showStep = revealStep;
+  const showPoint = () => {
+    if (revealing && revealStep === showStep) renderScores("scoreboard-results", scoresAfterSteps(showStep + 1));
+  };
+  renderScores("scoreboard-results", scoresAfterSteps(showStep));
+  if (REDUCED_MOTION.matches) showPoint();
+  else setTimeout(showPoint, 800);
   $("reveal-title").innerHTML = `<span aria-hidden="true">${STAT[ch.stat].icon}</span> ${STAT[ch.stat].name} <small>${revealStep + 1} of ${challenges.length}</small>`;
   $("reveal-plays").innerHTML = seatOrder(ch.plays).map((p, i) => playHtml(ch, p, i)).join("");
   $("reveal-plays").dataset.count = ch.plays.length;

@@ -37,7 +37,7 @@
   --special: #1a9ab8;
   --shadow: 0 8px 28px rgba(28, 39, 56, 0.12);
   --header-btn-bg: rgba(28, 39, 56, 0.05);
-  --header-btn-border: rgba(77, 93, 115, 0.28);
+  --header-btn-border: rgba(77, 93, 115, 0.2);
   --overlay: rgba(28, 39, 56, 0.45);
   --pattern-a: rgba(224, 112, 32, 0.1);
   --pattern-b: rgba(26, 154, 184, 0.08);
@@ -915,8 +915,8 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 
 @media (prefers-reduced-motion: no-preference) {
   .reveal-plays:not(.still) .reveal-card { animation: flip-in 0.3s calc(var(--i) * 0.1s) both; }
-  .reveal-plays:not(.still) .reveal-tag { animation: pop-in 0.25s 0.6s both; }
-  #reveal .reveal-outcome { animation: pop-in 0.25s 0.7s both; }
+  .reveal-plays:not(.still) .reveal-tag { animation: pop-in 0.25s 0.8s both; }
+  #reveal .reveal-outcome { animation: pop-in 0.25s 0.85s both; }
   .board.coach .play-card { animation: nudge 2.4s infinite; }
   .board.coach .column:nth-child(2) .play-card { animation-delay: 0.2s; }
 }
@@ -986,4 +986,107 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .theme-toggle button { min-height: 44px; font-size: 1rem; }
 @media (max-height: 700px) and (max-width: 767px) {
   .reveal-plays[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 130px)); }
+}
+
+/* ---------- 3D cards ----------
+   Depth comes from the frame, thickness, light and movement. The artwork itself is untouched. */
+[data-fam="fire"] { --f1: #ffb347; --f2: #e8450c; --edge: #8f2503; }
+[data-fam="water"] { --f1: #7fe3ff; --f2: #0b7fc4; --edge: #064a75; }
+[data-fam="metal"] { --f1: #f4f7fa; --f2: #8d99a8; --edge: #505b68; }
+[data-fam="earth"] { --f1: #b5e06a; --f2: #3f8f45; --edge: #235428; }
+[data-fam="special"] { --f1: #ff9be8; --f2: #7a5cff; --edge: #46299c; }
+
+.column, .reveal-play, .card-stage { perspective: 700px; }
+
+.card-3d {
+  position: relative;
+  transform-style: preserve-3d;
+  transform: translateY(var(--lift, 0px)) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transition: transform 0.25s ease-out, box-shadow 0.25s;
+  border: 4px solid transparent;
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    linear-gradient(145deg, var(--f1), var(--f2) 55%, var(--f1)) border-box;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 1px 0 var(--edge), 0 2px 0 var(--edge), 0 3px 0 var(--edge), 0 4px 0 var(--edge), 0 5px 0 var(--edge),
+    0 13px 18px rgba(0, 0, 0, 0.42);
+}
+.card-3d.tilting { transition-duration: 0.07s, 0.25s; }
+
+/* The bear stands proud of the card. */
+.card-3d .art { transform: translateZ(16px); box-shadow: 0 5px 9px rgba(0, 0, 0, 0.38); }
+.card-3d :is(.play-name, .stat-list, .reveal-value) { transform: translateZ(9px); }
+.card-3d .swap-badge { transform: translateZ(17px); }
+
+/* Light that follows the finger; invisible at rest so the art keeps its colours. */
+.card-3d::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 9px;
+  pointer-events: none;
+  transform: translateZ(18px);
+  opacity: 0;
+  transition: opacity 0.2s;
+  background: radial-gradient(circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.5), transparent 55%);
+}
+.card-3d.tilting::after { opacity: 1; }
+.card-3d[data-fam="special"]::after {
+  background:
+    radial-gradient(circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.45), transparent 50%),
+    linear-gradient(calc(115deg + var(--ry, 0deg) * 3), rgba(255, 80, 160, 0.2), rgba(255, 220, 90, 0.2), rgba(80, 255, 200, 0.2), rgba(90, 140, 255, 0.2));
+}
+
+.board { padding-bottom: 6px; }
+.play-card.card-3d { border-color: transparent; }
+.play-card.card-3d.selected { --lift: -3px; outline: 4px solid var(--accent-2); outline-offset: 1px; }
+.play-card.card-3d.swap-target { outline: 3px dashed var(--accent-2); outline-offset: 1px; }
+.play-card.card-3d.locked { opacity: 1; }
+.view-card { margin-top: 6px; }
+.column h3 { margin-bottom: 0.45rem; }
+.reveal-name { padding-bottom: 0.55rem; }
+.board.coach .play-card.tilting { animation: none; }
+#card-modal-3d::after { inset: 0; transform: translateZ(1px); }
+
+/* Reveal: cards turn over from their backs. */
+.reveal-card.card-3d { border-color: transparent; }
+.reveal-card.card-3d::before {
+  content: "🐻";
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  display: grid;
+  place-items: center;
+  font-size: 2rem;
+  transform: rotateY(180deg) translateZ(4px);
+  backface-visibility: hidden;
+  border: 4px solid #ffd166;
+  background: repeating-linear-gradient(45deg, #4a2f86 0 9px, #5b3aa3 9px 18px);
+}
+.reveal-play.won .card-3d { outline: 4px solid var(--accent-2); outline-offset: 1px; }
+.reveal-play.out .card-3d { --rx: 16deg; --lift: 3px; }
+.reveal-tag { padding-top: 0.75rem; }
+
+.card-stage { display: grid; place-items: center; padding: 0.75rem 0 1.25rem; }
+#card-modal-3d { width: min(78vw, 300px); border-radius: 18px; touch-action: none; cursor: grab; }
+#card-modal-3d .card-full { width: 100%; max-height: none; border-radius: 13px; }
+
+@keyframes flip-in {
+  from { transform: translateY(var(--lift, 0px)) rotateX(8deg) rotateY(180deg) scale(0.92); }
+  to { transform: translateY(var(--lift, 0px)) rotateX(var(--rx, 0deg)) rotateY(0deg); }
+}
+@keyframes crown { from { outline-color: transparent; } }
+@keyframes glint {
+  0%, 72% { opacity: 0; --mx: 0%; }
+  84% { opacity: 0.75; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reveal-plays:not(.still) .reveal-card { animation: flip-in 0.5s calc(var(--i) * 0.09s) cubic-bezier(0.25, 0.9, 0.35, 1.1) both; }
+  .reveal-plays:not(.still) .won .reveal-card { animation: flip-in 0.5s calc(var(--i) * 0.09s) cubic-bezier(0.25, 0.9, 0.35, 1.1) both, crown 0.25s 0.8s backwards; }
+  .play-card[data-fam="special"]:not(.tilting)::after { animation: glint 4.5s infinite; }
+}
+@media (max-height: 700px) and (max-width: 767px) {
+  .view-card { margin-top: 3px; }
 }
