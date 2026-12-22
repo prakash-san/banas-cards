@@ -19,6 +19,8 @@ import { MAX_PLAYERS, MIN_PLAYERS } from "./types.js";
 interface Room {
   state: GameState;
   sockets: Map<string, WebSocket>;
+  /** Secret per seat. Player ids are visible to the table, so they can't prove identity. */
+  tokens: Map<string, string>;
   playerOrder: string[];
   aiTimers: ReturnType<typeof setTimeout>[];
   /** Delay room teardown so a reconnecting client can reclaim the seat. */
@@ -47,6 +49,24 @@ function generateRoomCode(): string {
 
 function generatePlayerId(): string {
   return randomBytes(8).toString("hex");
+}
+
+const MAX_NAME_LENGTH = 20;
+
+function cleanName(name: unknown, fallback: string): string {
+  if (typeof name !== "string") return fallback;
+  return name.trim().slice(0, MAX_NAME_LENGTH) || fallback;
+}
+
+function cleanCount(count: unknown): number {
+  const n = Math.floor(Number(count));
+  return Number.isFinite(n) ? n : 1;
+}
+
+function issueToken(room: Room, playerId: string): string {
+  const token = randomBytes(16).toString("hex");
+  room.tokens.set(playerId, token);
+  return token;
 }
 
 function createAiPlayer(): Player {
@@ -134,21 +154,13 @@ export function toClientState(
   };
 }
 
+/** Each player only ever receives their own view; hands must stay private. */
 function broadcast(room: Room): void {
-  const payload = JSON.stringify({
-    type: "state",
-    states: Object.fromEntries(
-      [...room.sockets.entries()].map(([pid, ws]) => {
-        if (ws.readyState === ws.OPEN) {
-          return [pid, toClientState(room.state, pid)];
-        }
-        return [pid, null];
-      })
-    ),
-  });
-
-  for (const ws of room.sockets.values()) {
-    if (ws.readyState === ws.OPEN) ws.send(payload);
+  for (const [pid, ws] of room.sockets) {
+    if (ws.readyState !== ws.OPEN) continue;
+    ws.send(
+      JSON.stringify({ type: "state", states: { [pid]: toClientState(room.state, pid) } })
+    );
   }
 }
 
@@ -205,13 +217,39 @@ function scheduleDisconnectRecovery(room: Room, playerId: string): void {
     if (transferHostIfNeeded(room)) broadcast(room);
   }, HOST_TRANSFER_MS);
 
-  const autoplayTimer = setTimeout(() => {
-    room.disconnectTimers.delete(`${playerId}:auto`);
-    autoPlayDisconnectedPlayer(room, playerId);
-  }, DISCONNECT_AUTOPLAY_MS);
-
   room.disconnectTimers.set(`${playerId}:host`, hostTimer);
-  room.disconnectTimers.set(`${playerId}:auto`, autoplayTimer);
+  ensureAutoplayTimers(room);
+}
+
+/** Every offline seat needs a timer each round, not only the round it dropped in. */
+function ensureAutoplayTimers(room: Room): void {
+  if (room.sockets.size === 0) return;
+  for (const { id, isAi, connected } of room.state.players) {
+    const key = `${id}:auto`;
+    if (isAi || connected || room.disconnectTimers.has(key)) continue;
+    room.disconnectTimers.set(
+      key,
+      setTimeout(() => {
+        room.disconnectTimers.delete(key);
+        autoPlayDisconnectedPlayer(room, id);
+      }, DISCONNECT_AUTOPLAY_MS)
+    );
+  }
+}
+
+function beginRound(room: Room): void {
+  clearAiTimers(room);
+  room.state = startNewRound(room.state);
+  broadcast(room);
+  scheduleAiAssignments(room);
+  ensureAutoplayTimers(room);
+}
+
+function returnToLobby(room: Room): void {
+  clearAiTimers(room);
+  const players = room.state.players.map((p) => ({ ...p, score: 0 }));
+  room.state = createInitialGameState(room.state.roomCode, players);
+  broadcast(room);
 }
 
 function clearPlayerDisconnectTimers(room: Room, playerId: string): void {
@@ -266,6 +304,7 @@ function applyAssignment(
 
   const hand = room.state.hands.find((h) => h.playerId === playerId);
   if (!hand) return "No hand dealt.";
+  if (hand.assignment) return "You already locked in.";
 
   const err = validateAssignment(hand.cards, assignment);
   if (err) return err;
@@ -312,6 +351,7 @@ function setupRoom(
   const room: Room = {
     state,
     sockets: new Map([[hostId, hostWs]]),
+    tokens: new Map(),
     playerOrder: players.map((p) => p.id),
     aiTimers: [],
     emptyRoomTimer: null,
@@ -324,33 +364,33 @@ function setupRoom(
 export function createRoom(
   playerName: string,
   ws: WebSocket
-): { roomCode: string; playerId: string } {
+): { roomCode: string; playerId: string; token: string } {
   const roomCode = generateRoomCode();
   const playerId = generatePlayerId();
   const host: Player = {
     id: playerId,
-    name: playerName.trim() || "Host",
+    name: cleanName(playerName, "Host"),
     score: 0,
     connected: true,
     isHost: true,
     isAi: false,
   };
 
-  setupRoom(roomCode, [host], ws, playerId);
-  return { roomCode, playerId };
+  const room = setupRoom(roomCode, [host], ws, playerId);
+  return { roomCode, playerId, token: issueToken(room, playerId) };
 }
 
 export function createRoomVsAi(
   playerName: string,
   ws: WebSocket,
   aiCount: number
-): { roomCode: string; playerId: string } {
-  const count = Math.max(1, Math.min(MAX_PLAYERS - 1, aiCount));
+): { roomCode: string; playerId: string; token: string } {
+  const count = Math.max(1, Math.min(MAX_PLAYERS - 1, cleanCount(aiCount)));
   const roomCode = generateRoomCode();
   const playerId = generatePlayerId();
   const host: Player = {
     id: playerId,
-    name: playerName.trim() || "Player",
+    name: cleanName(playerName, "Player"),
     score: 0,
     connected: true,
     isHost: true,
@@ -363,13 +403,11 @@ export function createRoomVsAi(
   // Auto-start solo game after a brief moment
   const timer = setTimeout(() => {
     if (room.state.phase !== "lobby") return;
-    room.state = startNewRound(room.state);
-    broadcast(room);
-    scheduleAiAssignments(room);
+    beginRound(room);
   }, 600);
   room.aiTimers.push(timer);
 
-  return { roomCode, playerId };
+  return { roomCode, playerId, token: issueToken(room, playerId) };
 }
 
 export function addAiOpponents(
@@ -382,7 +420,7 @@ export function addAiOpponents(
   if (!player?.isHost) return "Only the host can add AI opponents.";
   if (room.state.phase !== "lobby") return "Game already in progress.";
 
-  const toAdd = Math.max(0, Math.min(count, MAX_PLAYERS - room.state.players.length));
+  const toAdd = Math.max(0, Math.min(cleanCount(count), MAX_PLAYERS - room.state.players.length));
   if (toAdd <= 0) return `Room is full (max ${MAX_PLAYERS} players including AI).`;
 
   for (let i = 0; i < toAdd; i++) {
@@ -399,7 +437,7 @@ export function joinRoom(
   roomCode: string,
   playerName: string,
   ws: WebSocket
-): { playerId: string } | { error: string } {
+): { playerId: string; token: string } | { error: string } {
   const room = rooms.get(roomCode.toUpperCase());
   if (!room) return { error: "Room not found." };
   if (room.state.phase !== "lobby") return { error: "Game already in progress." };
@@ -410,7 +448,7 @@ export function joinRoom(
   const playerId = generatePlayerId();
   const player: Player = {
     id: playerId,
-    name: playerName.trim() || `Player ${room.state.players.length + 1}`,
+    name: cleanName(playerName, `Player ${room.state.players.length + 1}`),
     score: 0,
     connected: true,
     isHost: false,
@@ -421,17 +459,20 @@ export function joinRoom(
   room.sockets.set(playerId, ws);
   room.playerOrder.push(playerId);
 
+  const token = issueToken(room, playerId);
   broadcast(room);
-  return { playerId };
+  return { playerId, token };
 }
 
 export function reconnectPlayer(
   roomCode: string,
   playerId: string,
+  token: string | undefined,
   ws: WebSocket
 ): boolean {
   const room = rooms.get(roomCode.toUpperCase());
   if (!room) return false;
+  if (!token || room.tokens.get(playerId) !== token) return false;
 
   const player = room.state.players.find((p) => p.id === playerId);
   if (!player || player.isAi) return false;
@@ -450,6 +491,7 @@ export function reconnectPlayer(
       // Ignore close errors on the superseded connection.
     }
   }
+  ensureAutoplayTimers(room);
   broadcast(room);
   return true;
 }
@@ -495,6 +537,7 @@ export function leaveRoom(playerId: string): boolean {
   if (!leaving || leaving.isAi) return false;
 
   room.sockets.delete(playerId);
+  room.tokens.delete(playerId);
   clearPlayerDisconnectTimers(room, playerId);
   room.state.players = room.state.players.filter((p) => p.id !== playerId);
   room.playerOrder = room.playerOrder.filter((id) => id !== playerId);
@@ -510,7 +553,11 @@ export function leaveRoom(playerId: string): boolean {
     transferHostIfNeeded(room);
   }
 
-  if (room.state.phase === "assigning") {
+  // Nobody left to play against: don't let the last player collect free points.
+  const midGame = room.state.phase !== "lobby" && !room.state.winnerId;
+  if (midGame && !canStartGame(room.state)) {
+    returnToLobby(room);
+  } else if (room.state.phase === "assigning") {
     resolveRoundIfReady(room);
     if (room.state.phase === "assigning") broadcast(room);
   } else {
@@ -530,9 +577,7 @@ export function startGame(playerId: string): string | null {
   }
   if (room.state.phase !== "lobby") return "Game already started.";
 
-  room.state = startNewRound(room.state);
-  broadcast(room);
-  scheduleAiAssignments(room);
+  beginRound(room);
   return null;
 }
 
@@ -557,11 +602,9 @@ export function nextRound(playerId: string): string | null {
     transferHostIfNeeded(room, playerId);
   }
   if (room.state.phase !== "round-summary") return "Not ready for next round.";
+  if (room.state.winnerId) return "This game is over.";
 
-  clearAiTimers(room);
-  room.state = startNewRound(room.state);
-  broadcast(room);
-  scheduleAiAssignments(room);
+  beginRound(room);
   return null;
 }
 
@@ -576,18 +619,17 @@ export function playAgain(playerId: string): string | null {
     transferHostIfNeeded(room, playerId);
   }
 
-  clearAiTimers(room);
-  room.state.players = room.state.players.map((p) => ({
-    ...p,
-    score: 0,
-  }));
-  room.state = {
-    ...createInitialGameState(room.state.roomCode, room.state.players),
-    players: room.state.players,
-  };
-  room.state = startNewRound(room.state);
-  broadcast(room);
-  scheduleAiAssignments(room);
+  if (!room.state.winnerId) return "This game isn't finished yet.";
+  if (!canStartGame(room.state)) {
+    returnToLobby(room);
+    return null;
+  }
+
+  room.state = createInitialGameState(
+    room.state.roomCode,
+    room.state.players.map((p) => ({ ...p, score: 0 }))
+  );
+  beginRound(room);
   return null;
 }
 

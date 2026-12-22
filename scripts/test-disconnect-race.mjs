@@ -85,7 +85,7 @@ async function main() {
 
     // New connection reconnects (as a refreshed tab would)
     const ws2 = await openWs();
-    ws2.send(JSON.stringify({ type: "reconnect", playerId, roomCode }));
+    ws2.send(JSON.stringify({ type: "reconnect", playerId, roomCode, token: joined.token }));
     const reconnected = await waitForMessage(
       ws2,
       (m) => m.type === "reconnected" && m.roomCode === roomCode
@@ -147,7 +147,7 @@ async function main() {
     await sleep(200);
 
     const ws4 = await openWs();
-    ws4.send(JSON.stringify({ type: "reconnect", playerId: pid3, roomCode: code3 }));
+    ws4.send(JSON.stringify({ type: "reconnect", playerId: pid3, roomCode: code3, token: joined3.token }));
     await waitForMessage(ws4, (m) => m.type === "reconnected");
     console.log("PASS: empty-room grace period allows reconnect");
 

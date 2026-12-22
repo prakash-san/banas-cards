@@ -62,6 +62,7 @@
       <button type="button" id="btn-exit" class="header-btn header-btn-exit" hidden title="Leave game">
         Exit
       </button>
+      <div id="header-title" class="header-title" aria-live="polite"></div>
       <div class="header-toolbar-end">
         <button type="button" id="btn-rules" class="header-btn" aria-haspopup="dialog">
           Rules
@@ -76,133 +77,93 @@
       </div>
     </div>
     <h1>🐻 Banas Cards</h1>
-    <p class="tagline">Strategy, luck &amp; quick thinking — first to 11 wins!</p>
+    <p class="tagline">Pick your spots. First to 11 wins!</p>
   </header>
 
   <main id="app">
-    <!-- Lobby -->
     <section id="screen-lobby" class="screen active">
       <div class="card-panel lobby-panel">
-        <div class="lobby-actions">
-          <div class="lobby-option lobby-option-create">
-            <h2 class="lobby-option-title">Create a game</h2>
-            <p class="lobby-option-hint">Host a room and invite friends with a code</p>
-            <button id="btn-create" class="btn btn-primary" type="button">Create Game</button>
-          </div>
+        <button type="button" id="btn-edit-name" class="name-chip">Playing as <strong id="lobby-name"></strong> ✏️</button>
 
-          <div class="lobby-option lobby-option-ai">
-            <h2 class="lobby-option-title">Play with AI</h2>
-            <p class="lobby-option-hint">Solo match — you + bots, max 4 players</p>
-            <button id="btn-vs-ai" class="btn btn-accent" type="button">Play with AI</button>
-            <div class="ai-count-picker" aria-label="Number of AI bots">
-              <button type="button" class="ai-count-btn active" data-count="1">1 Bot</button>
-              <button type="button" class="ai-count-btn" data-count="2">2 Bots</button>
-              <button type="button" class="ai-count-btn" data-count="3">3 Bots</button>
-            </div>
-          </div>
-
-          <div class="lobby-option lobby-option-join">
-            <h2 class="lobby-option-title">Join a game</h2>
-            <p class="lobby-option-hint">Enter the room code a friend shared with you</p>
-            <div class="join-row">
-              <input
-                id="room-code"
-                type="text"
-                maxlength="4"
-                placeholder="Enter the code shared with you"
-                class="room-input"
-                autocomplete="off"
-                aria-label="Room code"
-              />
-              <button id="btn-join" class="btn btn-secondary" type="button">Join Game</button>
-            </div>
-          </div>
+        <button id="btn-vs-ai" class="btn btn-primary btn-big" type="button">▶ Play</button>
+        <div class="ai-count-picker" role="group" aria-label="How many bots to play against">
+          <button type="button" class="ai-count-btn" data-count="1">🤖 1 bot</button>
+          <button type="button" class="ai-count-btn" data-count="2">🤖 2 bots</button>
+          <button type="button" class="ai-count-btn" data-count="3">🤖 3 bots</button>
         </div>
 
-        <p class="rules-summary">
-          New here?
-          <button type="button" id="btn-rules-lobby" class="btn-text-link">Read the rules</button>
-        </p>
+        <div class="lobby-divider"><span>or play with family and friends</span></div>
+
+        <button id="btn-create" class="btn btn-secondary" type="button">Make a room</button>
+        <form id="join-form" class="join-row">
+          <input id="room-code" type="text" maxlength="4" placeholder="CODE" class="room-input" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Room code from a friend" />
+          <button class="btn btn-secondary" type="submit">Join</button>
+        </form>
+
+        <button type="button" id="btn-rules-lobby" class="btn-text-link">How to play</button>
       </div>
     </section>
 
-    <!-- Waiting room -->
     <section id="screen-waiting" class="screen">
       <div class="card-panel">
-        <div class="room-badge">
-          Room <strong id="display-room-code">----</strong>
-          <button id="btn-copy-code" class="btn-icon" title="Copy code">📋</button>
-        </div>
-        <h2>Waiting for players</h2>
+        <p class="room-label">Room code</p>
+        <div id="display-room-code" class="room-code-big">----</div>
+        <button id="btn-invite" class="btn btn-secondary" type="button">Invite a friend</button>
         <ul id="player-list" class="player-list"></ul>
         <p id="waiting-hint" class="hint"></p>
         <div id="host-controls" class="host-controls" hidden>
-          <button id="btn-add-ai" class="btn btn-secondary">+ Add AI Opponent</button>
-          <button id="btn-start" class="btn btn-primary">Start Game</button>
+          <button id="btn-add-ai" class="btn btn-secondary" type="button">🤖 Add a bot</button>
+          <button id="btn-start" class="btn btn-primary" type="button">Start game</button>
         </div>
-        <p id="host-wait-msg" class="hint">Waiting for host to start…</p>
-        <button id="btn-leave-waiting" class="btn btn-secondary btn-leave" type="button">Exit to Lobby</button>
+        <p id="host-wait-msg" class="hint" role="status"></p>
       </div>
     </section>
 
-    <!-- Assignment -->
     <section id="screen-assign" class="screen">
-      <div class="scoreboard" id="scoreboard"></div>
-      <div class="round-info">
-        <span>Round <strong id="round-num">1</strong></span>
-        <span id="submit-status" class="submit-status"></span>
+      <div class="scores" id="scoreboard"></div>
+      <div class="family-box">
+        <div id="family-strip" class="family-strip" role="img"></div>
+        <p id="family-hint" class="family-hint"></p>
+        <p id="seat-hint" class="seat-hint" hidden></p>
       </div>
-
-      <p class="assign-instruction" id="assign-instruction">Tap a card, then tap a stat slot to assign it.</p>
-
-      <div id="selected-hint" class="selected-hint" hidden>
-        Selected: <strong id="selected-card-name"></strong> — tap a slot below
+      <p class="assign-instruction" id="assign-instruction"></p>
+      <div id="board" class="board"></div>
+      <div class="action-bar">
+        <p id="submit-status" class="submit-status" role="status"></p>
+        <button id="btn-submit" class="btn btn-primary" type="button">Lock in</button>
       </div>
+    </section>
 
-      <div class="assign-layout">
-        <div id="hand-cards" class="assign-row hand-cards"></div>
-        <div class="stat-slots assign-row">
-          <div class="stat-slot" data-stat="power">
-            <h3>⚡ Power</h3>
-            <div class="slot-drop" data-stat="power"></div>
-          </div>
-          <div class="stat-slot" data-stat="speed">
-            <h3>💨 Speed</h3>
-            <div class="slot-drop" data-stat="speed"></div>
-          </div>
-          <div class="stat-slot" data-stat="intelligence">
-            <h3>🧠 Intelligence</h3>
-            <div class="slot-drop" data-stat="intelligence"></div>
-          </div>
+    <section id="screen-results" class="screen">
+      <div class="scores" id="scoreboard-results"></div>
+      <div id="reveal">
+        <h2 id="reveal-title" class="reveal-title"></h2>
+        <div id="reveal-plays" class="reveal-plays"></div>
+        <div id="reveal-outcome" class="reveal-outcome" role="status"></div>
+        <div class="action-bar">
+          <button id="btn-reveal-next" class="btn btn-primary" type="button">Next</button>
+          <button id="btn-reveal-skip" class="btn-text-link" type="button">Skip to results</button>
         </div>
       </div>
-
-      <div class="assign-actions">
-        <button id="btn-submit" class="btn btn-primary" disabled>Lock In Choices</button>
-        <button id="btn-leave-assign" class="btn btn-secondary btn-leave" type="button">Exit to Lobby</button>
+      <div id="recap" hidden>
+        <h2 id="results-title" class="reveal-title"></h2>
+        <div id="challenge-results" class="challenge-results"></div>
+        <div class="action-bar">
+          <p id="results-wait" class="hint" role="status"></p>
+          <button id="btn-next" class="btn btn-primary" type="button" hidden>Next round →</button>
+        </div>
       </div>
     </section>
 
-    <!-- Round results -->
-    <section id="screen-results" class="screen">
-      <div class="scoreboard" id="scoreboard-results"></div>
-      <h2 id="results-title">Round Results</h2>
-      <div id="game-won-banner" class="game-won-banner" hidden></div>
-      <div id="challenge-results" class="challenge-results"></div>
-      <div class="results-actions">
-        <button id="btn-next" class="btn btn-primary" hidden>Next Round →</button>
-        <p id="results-wait" class="hint">Waiting for host to continue…</p>
-        <button id="btn-leave-results" class="btn btn-secondary btn-leave" type="button">Exit to Lobby</button>
-      </div>
-    </section>
-
-    <!-- Game over -->
     <section id="screen-finished" class="screen">
+      <div id="confetti" class="confetti" aria-hidden="true"></div>
       <div class="card-panel victory-panel">
-        <h2 id="winner-text">🎉 Winner!</h2>
-        <div class="scoreboard" id="scoreboard-final"></div>
-        <button id="btn-play-again" class="btn btn-primary" hidden>Play Again</button>
-        <button id="btn-leave-finished" class="btn btn-secondary btn-leave" type="button">Exit to Lobby</button>
+        <div id="winner-art" class="winner-art"></div>
+        <h2 id="winner-text"></h2>
+        <p id="winner-sub" class="winner-sub"></p>
+        <ol id="final-ranking" class="ranking"></ol>
+        <button id="btn-play-again" class="btn btn-primary btn-big" type="button" hidden>Play again</button>
+        <p id="finished-wait" class="hint" role="status"></p>
       </div>
     </section>
   </main>
@@ -211,18 +172,14 @@
     <p>© 2026 Aditya Prakash. All rights reserved.</p>
   </footer>
 
-  <!-- Welcome name (first visit) -->
-  <div id="name-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="name-title">
+  <!-- Full card art -->
+  <div id="card-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="card-title">
     <div class="modal-panel">
       <div class="modal-header">
-        <h2 id="name-title">Welcome!</h2>
+        <h2 id="card-title"></h2>
+        <button type="button" class="modal-close" data-close-modal="card-modal" aria-label="Close">&times;</button>
       </div>
-      <p class="settings-hint name-modal-intro">What should we call you?</p>
-      <label class="field">
-        <span class="visually-hidden">Your name</span>
-        <input id="welcome-name" type="text" maxlength="20" placeholder="Enter your name" autocomplete="nickname" />
-      </label>
-      <button type="button" id="btn-save-welcome-name" class="btn btn-primary">Continue</button>
+      <img id="card-modal-img" class="card-full" alt="" />
     </div>
   </div>
 
@@ -238,10 +195,10 @@
           <div class="settings-label">Your name</div>
           <span class="settings-hint">Used when you create or join a game</span>
         </div>
-        <div class="settings-name-edit">
-          <input id="settings-name" type="text" maxlength="20" placeholder="Enter your name" autocomplete="nickname" />
-          <button type="button" id="btn-save-settings-name" class="btn btn-secondary btn-compact">Save</button>
-        </div>
+        <form id="name-form" class="settings-name-edit">
+          <input id="settings-name" type="text" aria-label="Your name" maxlength="20" placeholder="Enter your name" autocomplete="nickname" />
+          <button type="submit" id="btn-save-settings-name" class="btn btn-secondary btn-compact">Save</button>
+        </form>
       </div>
       <div class="settings-row">
         <div>
@@ -265,43 +222,33 @@
       </div>
       <div class="rules-body">
         <section>
-          <h3>Goal</h3>
-          <p>Be the first to reach <strong>11 points</strong>. Play with 2–4 players total — humans and AI bots combined count toward the limit of 4.</p>
+          <h3>1. Pick your spots</h3>
+          <p>You get <strong>3 cards</strong>: one for <strong>⚡ Power</strong>, one for <strong>💨 Speed</strong> and one for <strong>🧠 Intelligence</strong>. Tap two cards to swap them, then lock in.</p>
         </section>
         <section>
-          <h3>Each round</h3>
-          <ul>
-            <li>Everyone gets <strong>3 cards</strong> from the shared deck.</li>
-            <li>Assign each card to one stat: <strong>Power</strong>, <strong>Speed</strong>, or <strong>Intelligence</strong>.</li>
-            <li>Lock in when ready. When all players lock in, three challenges resolve.</li>
-          </ul>
-        </section>
-        <section>
-          <h3>Challenges</h3>
-          <p>One challenge runs for each stat. Your card in that slot competes against everyone else’s.</p>
-          <ul>
-            <li><strong>Family trump first</strong>: Fire beats Metal, Metal beats Earth, Earth beats Water, Water beats Fire.</li>
-            <li>If trump doesn’t decide (same family, or no trump link), the <strong>higher stat number</strong> wins.</li>
-            <li>Exact ties award <strong>no point</strong>.</li>
-          </ul>
-          <div class="rules-trump" aria-label="Trump cycle">
-            <span class="trump-chip">Fire → Metal</span>
-            <span class="trump-chip">Metal → Earth</span>
-            <span class="trump-chip">Earth → Water</span>
-            <span class="trump-chip">Water → Fire</span>
+          <h3>2. Families fight first</h3>
+          <div class="rules-trump">
+            <span class="trump-chip">🔥 Fire beats ⚙️ Metal</span>
+            <span class="trump-chip">⚙️ Metal beats 🌱 Earth</span>
+            <span class="trump-chip">🌱 Earth beats 💧 Water</span>
+            <span class="trump-chip">💧 Water beats 🔥 Fire</span>
           </div>
         </section>
         <section>
-          <h3>Special cards</h3>
-          <p><strong>Frostpaw Banas</strong>, <strong>Poseidon Banas</strong>, and <strong>Einstein Banas</strong> (Special, hot pink star) skip family trump. When a Special card is involved, compare the stat numbers instead.</p>
+          <h3>3. Then the bigger number wins</h3>
+          <p>If no family beats the other, the bigger number wins the point. A tie gives no point.</p>
         </section>
         <section>
-          <h3>3–4 players</h3>
-          <p>Each player challenges the next clockwise neighbor for trump. Survivors then compare stats. Only one winner (or a tie) gets the challenge point.</p>
+          <h3>⭐ Special cards</h3>
+          <p><strong>Frostpaw</strong>, <strong>Poseidon</strong> and <strong>Einstein</strong> ignore families. Only their numbers count.</p>
+        </section>
+        <section>
+          <h3>With 3 or 4 players</h3>
+          <p>You sit in a circle, and families only count between neighbours. The player after you can knock you out, and you can knock out the player before you. The biggest number still standing wins.</p>
         </section>
         <section>
           <h3>Winning</h3>
-          <p>Win a challenge to gain <strong>1 point</strong>. First to <strong>11</strong> wins the game. Review the final round, then see victory.</p>
+          <p>First to <strong>11 points</strong> wins. Power is decided first, then Speed, then Intelligence.</p>
         </section>
         <a
           class="rules-link-out"
@@ -314,7 +261,8 @@
   </div>
 
   <div id="connection-banner" class="connection-banner" hidden>Reconnecting…</div>
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status"></div>
+  <div id="announcer" class="visually-hidden" aria-live="polite"></div>
 
   <script src="/app.js" type="module"></script>
 </body>

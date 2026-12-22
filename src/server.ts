@@ -53,6 +53,7 @@ interface ClientMessage {
   playerName?: string;
   roomCode?: string;
   playerId?: string;
+  token?: string;
   assignment?: CardAssignment;
   aiCount?: number;
 }
@@ -132,6 +133,7 @@ function handleClientMessage(
     }
 
     case "create-vs-ai": {
+      if (playerId) leaveRoom(playerId);
       const name = msg.playerName ?? "Player";
       const aiCount = msg.aiCount ?? 1;
       const result = createRoomVsAi(name, ws, aiCount);
@@ -142,6 +144,7 @@ function handleClientMessage(
         type: "joined",
         roomCode: result.roomCode,
         playerId: result.playerId,
+        token: result.token,
         state: state ? toClientState(state, result.playerId) : null,
       });
       break;
@@ -155,6 +158,7 @@ function handleClientMessage(
     }
 
     case "create": {
+      if (playerId) leaveRoom(playerId);
       const name = msg.playerName ?? "Host";
       const result = createRoom(name, ws);
       playerId = result.playerId;
@@ -164,6 +168,7 @@ function handleClientMessage(
         type: "joined",
         roomCode: result.roomCode,
         playerId: result.playerId,
+        token: result.token,
         state: state ? toClientState(state, result.playerId) : null,
       });
       break;
@@ -175,6 +180,10 @@ function handleClientMessage(
         return;
       }
       const name = msg.playerName ?? "Player";
+      if (playerId) {
+        leaveRoom(playerId);
+        setPlayerId(null);
+      }
       const result = joinRoom(msg.roomCode, name, ws);
       if ("error" in result) {
         send(ws, { type: "error", message: result.error });
@@ -187,6 +196,7 @@ function handleClientMessage(
         type: "joined",
         roomCode: msg.roomCode.toUpperCase(),
         playerId: result.playerId,
+        token: result.token,
         state: state ? toClientState(state, result.playerId) : null,
       });
       break;
@@ -197,7 +207,7 @@ function handleClientMessage(
         send(ws, { type: "error", message: "Room code and player ID required." });
         return;
       }
-      const ok = reconnectPlayer(msg.roomCode, msg.playerId, ws);
+      const ok = reconnectPlayer(msg.roomCode, msg.playerId, msg.token, ws);
       if (!ok) {
         send(ws, { type: "reconnect-failed" });
         return;
@@ -210,6 +220,7 @@ function handleClientMessage(
         type: "reconnected",
         roomCode: code,
         playerId: msg.playerId,
+        token: msg.token,
         state: state ? toClientState(state, msg.playerId) : null,
       });
       break;
