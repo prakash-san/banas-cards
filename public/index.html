@@ -69,8 +69,8 @@
         </button>
         <button type="button" id="btn-settings" class="header-btn" aria-haspopup="dialog" aria-label="Settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+            <path d="M4 6h9M19 6h1M4 12h1M11 12h9M4 18h9M19 18h1" />
+            <circle cx="16" cy="6" r="2.5" /><circle cx="8" cy="12" r="2.5" /><circle cx="16" cy="18" r="2.5" />
           </svg>
           <span class="header-btn-label">Settings</span>
         </button>
@@ -86,10 +86,11 @@
         <button type="button" id="btn-edit-name" class="name-chip">Playing as <strong id="lobby-name"></strong> ✏️</button>
 
         <button id="btn-vs-ai" class="btn btn-primary btn-big" type="button">▶ Play</button>
+        <p class="picker-label">Computer players (bots)</p>
         <div class="ai-count-picker" role="group" aria-label="How many bots to play against">
-          <button type="button" class="ai-count-btn" data-count="1">🤖 1 bot</button>
-          <button type="button" class="ai-count-btn" data-count="2">🤖 2 bots</button>
-          <button type="button" class="ai-count-btn" data-count="3">🤖 3 bots</button>
+          <button type="button" class="ai-count-btn" data-count="1">🤖 1</button>
+          <button type="button" class="ai-count-btn" data-count="2">🤖 2</button>
+          <button type="button" class="ai-count-btn" data-count="3">🤖 3</button>
         </div>
 
         <div class="lobby-divider"><span>or play with family and friends</span></div>
@@ -137,12 +138,14 @@
     <section id="screen-results" class="screen">
       <div class="scores" id="scoreboard-results"></div>
       <div id="reveal">
-        <h2 id="reveal-title" class="reveal-title"></h2>
+        <div class="reveal-head">
+          <h2 id="reveal-title" class="reveal-title"></h2>
+          <button id="btn-reveal-skip" class="skip-btn" type="button">Skip</button>
+        </div>
         <div id="reveal-plays" class="reveal-plays"></div>
         <div id="reveal-outcome" class="reveal-outcome" role="status"></div>
         <div class="action-bar">
           <button id="btn-reveal-next" class="btn btn-primary" type="button">Next</button>
-          <button id="btn-reveal-skip" class="btn-text-link" type="button">Skip to results</button>
         </div>
       </div>
       <div id="recap" hidden>
@@ -223,7 +226,7 @@
       <div class="rules-body">
         <section>
           <h3>1. Pick your spots</h3>
-          <p>You get <strong>3 cards</strong>: one for <strong>⚡ Power</strong>, one for <strong>💨 Speed</strong> and one for <strong>🧠 Intelligence</strong>. Tap two cards to swap them, then lock in.</p>
+          <p>You get <strong>3 cards</strong>: one for <strong>⚡ Power</strong>, one for <strong>💨 Speed</strong> and one for <strong>🧠 Intelligence</strong>. Tap two cards to swap them. When you are happy, tap <strong>Lock in</strong>. You can't change them after that.</p>
         </section>
         <section>
           <h3>2. Families fight first</h3>

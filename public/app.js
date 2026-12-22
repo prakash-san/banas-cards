@@ -31,6 +31,8 @@ let revealStep = 0;
 let revealedRound = 0;
 /** @type {object | null} Newer server state held back while results are being read. */
 let pendingState = null;
+/** True once this player has tapped to move on, so the next round may appear by itself. */
+let readyToMoveOn = false;
 /** True between tapping Play and the first deal, so solo games skip the waiting room. */
 let soloStarting = false;
 
@@ -50,8 +52,26 @@ const MAX_RECONNECT_ATTEMPTS = 12;
 const HEARTBEAT_MS = 12_000;
 const PONG_TIMEOUT_MS = 4_000;
 
+/**
+ * A double tap must not land on whatever just appeared under the finger, so
+ * taps are ignored for a moment after the view changes. Keyboard is unaffected.
+ */
+const TAP_GUARD_MS = 600;
+let tapsBlockedUntil = 0;
+function guardTaps() {
+  tapsBlockedUntil = performance.now() + TAP_GUARD_MS;
+}
+document.getElementById("app").addEventListener("click", (e) => {
+  if (e.detail === 0 || performance.now() >= tapsBlockedUntil) return;
+  e.stopPropagation();
+  e.preventDefault();
+}, true);
+
 function showScreen(name) {
-  if (document.body.dataset.screen !== name) window.scrollTo(0, 0);
+  if (document.body.dataset.screen !== name) {
+    window.scrollTo(0, 0);
+    guardTaps();
+  }
   document.querySelectorAll(".screen").forEach((el) => el.classList.remove("active"));
   document.getElementById(`screen-${name}`)?.classList.add("active");
   document.body.dataset.screen = name;
@@ -171,6 +191,7 @@ function clearLocalGame() {
   revealing = false;
   revealedRound = 0;
   pendingState = null;
+  readyToMoveOn = false;
   soloStarting = false;
 }
 
@@ -433,6 +454,7 @@ function handleMessage(msg) {
       }
       soloStarting = false;
       toast(msg.message);
+      if (msg.message === "Room not found.") $("room-code").select();
       if (state?.phase === "assigning") renderLockBar();
       if (state?.phase === "round-summary" && !revealing && !state.winnerId) renderRecapActions();
       break;
@@ -521,7 +543,7 @@ function renderFamilyStrip() {
   strip.setAttribute("aria-label", "Fire beats Metal, Metal beats Earth, Earth beats Water, Water beats Fire");
 
   $("family-hint").textContent = !f
-    ? "No family match? Bigger number wins."
+    ? "› means beats. Otherwise bigger wins."
     : f.beats
       ? `${f.name} beats ${FAMILY[f.beats].name}, loses to ${FAMILY[f.losesTo].name}.`
       : "Special: no family. Bigger number wins.";
@@ -531,6 +553,10 @@ function renderFamilyStrip() {
   const n = state.players.length;
   seat.hidden = n < 3;
   if (n >= 3) {
+    if (card?.family === "special") {
+      seat.innerHTML = "<span>Specials can't be knocked out</span><span>or knock anyone out</span>";
+      return;
+    }
     const me = state.players.findIndex((p) => p.id === playerId);
     const next = state.players[(me + 1) % n].name;
     const prev = state.players[(me + n - 1) % n].name;
@@ -566,11 +592,11 @@ function renderAssign() {
   const locked = !!state.myAssignment;
   const topScore = Math.max(...state.players.map((p) => p.score));
   $("assign-instruction").textContent = locked
-    ? "Locked in! Waiting for the others…"
+    ? "Locked in!"
     : selectedCardId
       ? "Now tap another card to swap."
       : topScore >= 10
-        ? "Match point! Power is decided first."
+        ? "Match point! Tap two cards to swap."
         : "Tap two cards to swap their spots.";
 
   const focusedId = document.activeElement?.dataset?.cardId;
@@ -598,8 +624,12 @@ function renderLockBar() {
   $("submit-status").textContent = offline.length
     ? `Waiting for ${listNames(offline)} to reconnect…`
     : confirmingOrder
-      ? "You haven't swapped any cards. Happy with these spots?"
-      : `${state.submittedCount} of ${state.totalPlayers} players ready`;
+      ? selectedCardId
+        ? "You picked a card but didn't swap it."
+        : "You haven't swapped any cards. Happy with these spots?"
+      : locked
+        ? `Waiting for ${listNames(state.players.filter((p) => !state.readyIds.includes(p.id)).map((p) => p.name)) || "the results"}…`
+        : `${state.submittedCount} of ${state.totalPlayers} players ready`;
 }
 
 function hasSwapped() {
@@ -628,6 +658,7 @@ function pickCard(cardId) {
   if (state?.phase !== "assigning" || state.myAssignment) return;
   if (selectedCardId && selectedCardId !== cardId) return swapCards(selectedCardId, cardId);
   selectedCardId = selectedCardId === cardId ? null : cardId;
+  confirmingOrder = false;
   renderAssign();
 }
 
@@ -674,6 +705,7 @@ function showCard(cardId) {
 /* ---------- Reveal: one challenge at a time, moved on by the player ---------- */
 
 function startReveal() {
+  readyToMoveOn = false;
   revealing = true;
   revealStep = 0;
   revealedRound = state.round;
@@ -702,23 +734,40 @@ function knockedOutBy(ch, play) {
 
 function outcomeTitle(ch) {
   if (!ch.winnerId) return "No point this time";
-  return ch.winnerId === playerId ? "You win the point!" : `${nameOf(ch.winnerId)} wins the point`;
+  const wonGame = ch.winnerId === state.winnerId && ch === state.lastRoundResult.challenges.at(-1);
+  if (ch.winnerId === playerId) return wonGame ? "You win the point and the game!" : "You win the point!";
+  return `${nameOf(ch.winnerId)} wins the point${wonGame ? " and the game" : ""}`;
 }
 
+/** Says why in one line, always naming whoever caused a surprising result. */
 function outcomeReason(ch) {
   const alive = ch.plays.filter((p) => !ch.eliminated?.includes(p.playerId));
-  const stat = STAT[ch.stat].name;
   if (!alive.length) return "Everyone got knocked out.";
-  const values = alive.map((p) => p.card[ch.stat]).sort((a, b) => b - a);
-  if (!ch.winnerId) return `It's a tie: ${values[0]} and ${values[0]}.`;
-  const win = ch.plays.find((p) => p.playerId === ch.winnerId);
-  if (alive.length === 1) {
-    if (ch.plays.length > 2) return "Last one standing!";
-    const lose = ch.plays.find((p) => p.playerId !== ch.winnerId);
-    return `${FAMILY[win.card.family].name} beats ${FAMILY[lose.card.family].name}, so numbers don't matter.`;
+  const value = (p) => p.card[ch.stat];
+  const family = (p) => FAMILY[p.card.family].name;
+  const whose = (p) => (p.playerId === playerId ? "Your" : `${nameOf(p.playerId)}'s`);
+  const ranked = [...alive].sort((a, b) => value(b) - value(a));
+  const best = ranked[0];
+
+  if (ch.plays.length === 2) {
+    const other = ch.plays.find((p) => p !== best);
+    if (alive.length === 1) return `${family(best)} beats ${family(other)}! Numbers don't matter.`;
+    if (!ch.winnerId) return `It's a tie: ${value(best)} and ${value(best)}.`;
+    const special = ch.plays.find((p) => p.card.family === "special");
+    return `${special ? `${shortName(special.card)} is Special, so numbers decide: ` : "Bigger number: "}${value(best)} beats ${value(ranked[1])}.`;
   }
-  const special = alive.length === 2 && ch.plays.length === 2 && alive.some((p) => p.card.family === "special");
-  return `${special ? "Special card, so numbers decide: " : `Biggest ${stat}: `}${values[0]} beats ${values[1]}.`;
+
+  // Explain the knockout that mattered: yours, or a number that would have won.
+  const out = ch.plays
+    .filter((p) => ch.eliminated?.includes(p.playerId))
+    .filter((p) => p.playerId === playerId || value(p) >= value(best))
+    .sort((a, b) => (b.playerId === playerId) - (a.playerId === playerId) || value(b) - value(a))[0];
+  const end = ch.winnerId ? `${value(best)} wins.` : `${value(best)} ties with ${value(best)}.`;
+  if (out) {
+    const by = knockedOutBy(ch, out);
+    return `${whose(by)} ${family(by)} knocked out ${out.playerId === playerId ? "your" : whose(out)} ${value(out)}. ${end}`;
+  }
+  return ch.winnerId ? (ranked[1] ? `Biggest number: ${value(best)} beats ${value(ranked[1])}.` : "Last one standing!") : `It's a tie: ${value(best)} and ${value(best)}.`;
 }
 
 function playHtml(ch, play, i) {
@@ -733,7 +782,7 @@ function playHtml(ch, play, i) {
         ${familyHtml(play.card)}
         <div class="reveal-value">${play.card[ch.stat]}</div>
       </div>
-      <div class="reveal-tag">${won ? "🏆 +1" : by ? `✕ Out<br><small>${FAMILY[by.card.family].icon} beats ${FAMILY[play.card.family].icon}</small>` : ""}</div>
+      <div class="reveal-tag">${won ? "🏆 +1" : by ? `✕ Out<br><small>${FAMILY[by.card.family].icon} by ${escapeHtml(by.playerId === playerId ? "you" : nameOf(by.playerId))}</small>` : ""}</div>
     </div>`;
 }
 
@@ -750,9 +799,19 @@ function renderReveal() {
   $("reveal-plays").dataset.count = ch.plays.length;
   $("reveal-outcome").className = `reveal-outcome ${ch.winnerId === playerId ? "mine" : ""}`;
   $("reveal-outcome").innerHTML = `<strong>${escapeHtml(outcomeTitle(ch))}</strong><span>${escapeHtml(outcomeReason(ch))}</span>`;
-  $("btn-reveal-next").textContent = last ? "See results" : `Next: ${STAT[challenges[revealStep + 1].stat].name}`;
+  labelRevealButton();
   $("btn-reveal-skip").hidden = last;
+  guardTaps();
   showScreen("results");
+}
+
+/** After watching every challenge there's nothing left to recap, so go straight on. */
+function labelRevealButton() {
+  const { challenges } = state.lastRoundResult;
+  const upcoming = challenges[revealStep + 1];
+  $("btn-reveal-next").textContent = upcoming
+    ? `Next: ${STAT[upcoming.stat].name}`
+    : state.winnerId ? "Final scores" : isHost || pendingState ? "Next round →" : "I'm ready →";
 }
 
 function nextReveal() {
@@ -761,19 +820,33 @@ function nextReveal() {
     renderReveal();
     return;
   }
-  endReveal();
-}
-
-function endReveal() {
   revealing = false;
   if (state.winnerId) renderFinished();
-  else renderRecap();
+  else if (pendingState) applyPending();
+  else {
+    readyToMoveOn = true;
+    renderRecap();
+    if (isHost) send({ type: "next-round" });
+  }
+}
+
+function skipReveal() {
+  // The deciding point is the best moment of the game: jump to it, not past it.
+  if (state.winnerId) {
+    revealStep = state.lastRoundResult.challenges.length - 1;
+    renderReveal();
+    return;
+  }
+  revealing = false;
+  renderRecap();
 }
 
 /** Moves on to whatever the server did while this player was still looking. */
 function applyPending() {
   const next = pendingState;
   pendingState = null;
+  revealing = false;
+  readyToMoveOn = true;
   if (next) applyState(next);
 }
 
@@ -788,7 +861,7 @@ function renderRecap() {
     mine === 0 ? "No points this round" : `You won ${mine} point${mine > 1 ? "s" : ""}!`;
   $("challenge-results").innerHTML = challenges
     .map((ch) => `
-      <details class="recap-row ${ch.winnerId === playerId ? "mine" : ""}">
+      <details data-recap class="recap-row ${ch.winnerId === playerId ? "mine" : ""}">
         <summary>
           <span class="recap-stat">${STAT[ch.stat].icon} ${STAT[ch.stat].name}</span>
           <span class="recap-winner">${ch.winnerId ? `🏆 ${escapeHtml(nameOf(ch.winnerId))}` : "No point"}</span>
@@ -797,7 +870,12 @@ function renderRecap() {
         <div class="reveal-plays still" data-count="${ch.plays.length}">${seatOrder(ch.plays).map((p, i) => playHtml(ch, p, i)).join("")}</div>
       </details>`)
     .join("");
+  // Opening the cards means still reading, so stay here until the next tap.
+  $("challenge-results").querySelectorAll("[data-recap]").forEach((row) => {
+    row.addEventListener("toggle", () => { if (row.open) readyToMoveOn = false; });
+  });
   renderRecapActions();
+  guardTaps();
   showScreen("results");
 }
 
@@ -874,14 +952,25 @@ function renderWaiting() {
 function applyState(s) {
   // Never pull the table away from someone who is still reading the results.
   const sameRound = s.round === state?.round && s.phase === "round-summary";
-  if (revealing && !sameRound && s.phase !== "resolving") {
+  const reading =
+    revealing ||
+    (document.body.dataset.screen === "results" && state?.phase === "round-summary" && !readyToMoveOn);
+  if (reading && !sameRound && s.phase !== "resolving") {
     pendingState = s;
+    if (revealing) labelRevealButton();
+    else renderRecapActions();
     return;
   }
+  pendingState = null;
 
   const prev = state;
   state = s;
   isHost = playerById(playerId)?.isHost ?? false;
+
+  if (prev?.roomCode === s.roomCode && s.players.length > 1) {
+    const left = prev.players.filter((p) => !s.players.some((q) => q.id === p.id)).map((p) => p.name);
+    if (left.length) toast(`${listNames(left)} left the game.`, "info");
+  }
 
   switch (s.phase) {
     case "lobby":
@@ -995,9 +1084,10 @@ $("btn-start").addEventListener("click", () => send({ type: "start" }));
 
 $("btn-submit").addEventListener("click", () => {
   if (state?.phase !== "assigning" || state.myAssignment) return;
-  // One time only: make sure a new player knows the order is theirs to choose.
-  if (!hasSwapped() && !confirmingOrder) {
+  // Ask when a swap is half done, and once when a new player hasn't swapped at all.
+  if ((selectedCardId || !hasSwapped()) && !confirmingOrder) {
     confirmingOrder = true;
+    guardTaps();
     renderLockBar();
     return;
   }
@@ -1010,11 +1100,12 @@ $("btn-submit").addEventListener("click", () => {
 });
 
 $("btn-reveal-next").addEventListener("click", nextReveal);
-$("btn-reveal-skip").addEventListener("click", endReveal);
+$("btn-reveal-skip").addEventListener("click", skipReveal);
 
 $("btn-next").addEventListener("click", () => {
   if (pendingState) return applyPending();
   $("btn-next").disabled = true;
+  readyToMoveOn = true;
   if (!send({ type: "next-round" })) $("btn-next").disabled = false;
 });
 
@@ -1070,6 +1161,7 @@ $("btn-edit-name").addEventListener("click", () => {
 $("btn-rules").addEventListener("click", () => openModal("rules-modal"));
 $("btn-rules-lobby").addEventListener("click", () => openModal("rules-modal"));
 
+$("settings-name").addEventListener("change", (e) => setPlayerName(e.target.value));
 $("name-form").addEventListener("submit", (e) => {
   e.preventDefault();
   if (!setPlayerName($("settings-name").value)) return toast("Type a name first");

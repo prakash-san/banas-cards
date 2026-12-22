@@ -950,3 +950,40 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
   .action-bar .btn { min-height: 50px; }
   .stat-row.active { font-size: 1.3rem; }
 }
+
+.reveal-head { position: relative; }
+.skip-btn { position: absolute; right: 0; top: 0; min-height: 44px; min-width: 64px; border: 2px solid var(--muted); border-radius: 12px; background: none; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.picker-label { text-align: center; color: var(--muted); margin-bottom: -0.35rem; }
+
+/* Larger, clearer small text */
+.family, .view-card, .seat-hint, .score-name, .reveal-tag small { font-size: 0.95rem; }
+.family-hint { font-size: 0.95rem; }
+.view-card { color: var(--text); }
+.stat-row { font-size: 1.1rem; color: var(--text); }
+.family-strip .dim { opacity: 0.55; font-weight: 400; }
+.stat-row.active span { background: rgba(26, 16, 40, 0.85); border-radius: 7px; padding: 0 0.25rem; font-size: 1.1rem; }
+.reveal-tag { min-height: 4.1rem; }
+.reveal-tag small { display: block; line-height: 1.15; }
+.reveal-outcome { min-height: 5.6rem; justify-content: center; }
+
+@media (max-width: 767px) {
+  /* The main button stays in one place on every game screen. */
+  body:is([data-screen="assign"], [data-screen="results"]) .screen.active,
+  #reveal:not([hidden]), #recap:not([hidden]) { display: flex; flex-direction: column; }
+  body:is([data-screen="assign"], [data-screen="results"]) .screen.active { min-height: calc(100dvh - 60px); }
+  #reveal, #recap { flex: 1; }
+  .action-bar { margin-top: auto; }
+}
+@media (max-height: 700px) and (max-width: 767px) {
+  .stat-row { font-size: 1rem; }
+  .view-card { min-height: 40px; }
+  .reveal-title { margin: 0.1rem 0 0.3rem; }
+  .reveal-outcome { padding: 0.4rem 0.6rem; }
+}
+
+.settings-row.settings-row-stack { align-items: stretch; }
+.theme-toggle { flex-shrink: 0; }
+.theme-toggle button { min-height: 44px; font-size: 1rem; }
+@media (max-height: 700px) and (max-width: 767px) {
+  .reveal-plays[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 130px)); }
+}

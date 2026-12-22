@@ -150,6 +150,7 @@ export function toClientState(
     lastRoundResult: state.lastRoundResult,
     winnerId: state.winnerId,
     submittedCount,
+    readyIds: state.hands.filter((h) => h.assignment !== null).map((h) => h.playerId),
     totalPlayers: state.players.length,
   };
 }
