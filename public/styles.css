@@ -784,8 +784,8 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
 .column h3 { text-align: center; font-size: clamp(0.88rem, 3.7vw, 1.15rem); white-space: nowrap; margin-bottom: 0.25rem; }
 
-/* The bear, cropped out of the printed card. */
-.art { aspect-ratio: 1; background-size: 160%; background-position: 50% 35.5%; border-radius: 9px; }
+/* The top of the printed card: curved name, symbol and the whole bear. */
+.art { aspect-ratio: 6 / 7; background-size: cover; background-position: center; border-radius: 9px; }
 
 .play-card {
   position: relative;
@@ -807,7 +807,7 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .swap-badge {
   position: absolute;
   inset: 5px 5px auto;
-  aspect-ratio: 1;
+  aspect-ratio: 6 / 7;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -869,7 +869,7 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 /* ---------- Finish ---------- */
 .victory-panel { text-align: center; position: relative; }
 .victory-panel h2 { font-size: 2.1rem; line-height: 1.2; }
-.winner-art .art { width: 150px; margin: 0 auto 0.6rem; border-radius: 50%; border: 5px solid var(--accent-2); }
+.winner-art .art { width: 170px; margin: 0 auto 0.6rem; border-radius: 16px; border: 5px solid var(--accent-2); }
 .winner-sub { margin-bottom: 0.9rem; font-size: 1.1rem; }
 .ranking { list-style: none; margin-bottom: 1rem; }
 .ranking li { display: grid; grid-template-columns: 1.5rem 1fr auto; gap: 0.5rem; text-align: left; padding: 0.55rem 0.9rem; border-radius: 10px; background: var(--bg); margin-bottom: 0.35rem; border: 2px solid transparent; }
@@ -945,8 +945,6 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
   .score-pts { font-size: 1.15rem; }
   .family-box { padding: 0.2rem 0.4rem; }
   .assign-instruction { margin: 0.15rem 0; }
-  .art { aspect-ratio: 1.3; background-position: 50% 33%; }
-  .swap-badge { aspect-ratio: 1.3; }
   .action-bar .btn { min-height: 50px; }
   .stat-row.active { font-size: 1.3rem; }
 }
@@ -985,7 +983,7 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .theme-toggle { flex-shrink: 0; }
 .theme-toggle button { min-height: 44px; font-size: 1rem; }
 @media (max-height: 700px) and (max-width: 767px) {
-  .reveal-plays[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 130px)); }
+  .reveal-plays[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 116px)); }
 }
 
 /* ---------- 3D cards ----------
@@ -1090,3 +1088,20 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 @media (max-height: 700px) and (max-width: 767px) {
   .view-card { margin-top: 3px; }
 }
+
+/* Full card view: the canvas overhangs the card so the bear can lean past its frame. */
+#card-modal-3d { transition: none; }
+#card-modal-3d .card-full { transform: none; }
+#card-modal-3d canvas {
+  position: absolute;
+  top: calc(-0.14 * 100% / 1.4);
+  left: -14%;
+  width: 128%;
+  height: 120%;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateZ(1px);
+}
+#card-modal-3d canvas.ready { opacity: 1; }
+#card-modal-3d::after { opacity: 0.55; transform: translateZ(2px); }
+#card-modal .modal-panel { overflow: hidden auto; }

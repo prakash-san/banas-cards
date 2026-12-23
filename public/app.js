@@ -1,3 +1,5 @@
+import { showCard3d } from "./card3d.js";
+
 const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
 
 const STORAGE_KEY = "banas-session";
@@ -503,7 +505,7 @@ function statOf(cardId) {
 }
 
 function artHtml(card) {
-  return `<div class="art" style="background-image:url('${card.image}')" role="presentation"></div>`;
+  return `<div class="art" style="background-image:url('${card.image.replace(/\/([a-z]+)-banas\.jpg$/, "/top/$1.jpg")}')" role="presentation"></div>`;
 }
 
 function familyHtml(card) {
@@ -700,8 +702,8 @@ function showCard(cardId) {
   $("card-modal-img").alt = `${card.name}: ${card.flavor}`;
   $("card-title").textContent = card.name;
   $("card-modal-3d").dataset.fam = card.family;
-  resetTilt($("card-modal-3d"));
   openModal("card-modal");
+  showCard3d($("card-modal-3d"), card.image);
 }
 
 /* ---------- 3D cards: lean toward the finger or mouse ---------- */
@@ -723,7 +725,7 @@ function tiltCard(e) {
   const box = card.parentElement.getBoundingClientRect();
   const x = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
   const y = Math.min(1, Math.max(0, (e.clientY - box.top) / box.height));
-  const max = card.id === "card-modal-3d" ? 24 : 15;
+  const max = 15;
   card.style.setProperty("--ry", `${((x - 0.5) * 2 * max).toFixed(1)}deg`);
   card.style.setProperty("--rx", `${((0.5 - y) * 2 * max).toFixed(1)}deg`);
   card.style.setProperty("--mx", `${(x * 100).toFixed(0)}%`);
