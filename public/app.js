@@ -505,7 +505,7 @@ function statOf(cardId) {
 }
 
 function artHtml(card) {
-  return `<div class="art" style="background-image:url('${card.image.replace(/\/([a-z]+)-banas\.jpg$/, "/art/$1.jpg")}')" role="presentation"></div>`;
+  return `<div class="art" style="background-image:url('${card.image.replace(/\/([a-z]+)-banas\.jpg$/, "/top/$1.jpg")}')" role="presentation"></div>`;
 }
 
 function familyHtml(card) {

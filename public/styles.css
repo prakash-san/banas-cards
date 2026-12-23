@@ -784,8 +784,8 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
 .column h3 { text-align: center; font-size: clamp(0.88rem, 3.7vw, 1.15rem); white-space: nowrap; margin-bottom: 0.25rem; }
 
-/* The bear, cropped out of the printed card. */
-.art { aspect-ratio: 1; background-size: cover; background-position: center; border-radius: 9px; }
+/* The top of the printed card: curved name, symbol and the whole bear. */
+.art { aspect-ratio: 6 / 7; background-size: cover; background-position: center; border-radius: 9px; }
 
 .play-card {
   position: relative;
@@ -807,7 +807,7 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .swap-badge {
   position: absolute;
   inset: 5px 5px auto;
-  aspect-ratio: 1;
+  aspect-ratio: 6 / 7;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -869,7 +869,7 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 /* ---------- Finish ---------- */
 .victory-panel { text-align: center; position: relative; }
 .victory-panel h2 { font-size: 2.1rem; line-height: 1.2; }
-.winner-art .art { width: 150px; margin: 0 auto 0.6rem; border-radius: 50%; border: 5px solid var(--accent-2); }
+.winner-art .art { width: 170px; margin: 0 auto 0.6rem; border-radius: 16px; border: 5px solid var(--accent-2); }
 .winner-sub { margin-bottom: 0.9rem; font-size: 1.1rem; }
 .ranking { list-style: none; margin-bottom: 1rem; }
 .ranking li { display: grid; grid-template-columns: 1.5rem 1fr auto; gap: 0.5rem; text-align: left; padding: 0.55rem 0.9rem; border-radius: 10px; background: var(--bg); margin-bottom: 0.35rem; border: 2px solid transparent; }
@@ -983,7 +983,7 @@ body:is([data-screen="assign"], [data-screen="results"]) .header-toolbar { margi
 .theme-toggle { flex-shrink: 0; }
 .theme-toggle button { min-height: 44px; font-size: 1rem; }
 @media (max-height: 700px) and (max-width: 767px) {
-  .reveal-plays[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 130px)); }
+  .reveal-plays[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 116px)); }
 }
 
 /* ---------- 3D cards ----------
